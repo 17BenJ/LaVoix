@@ -11,6 +11,7 @@ add_executable(lavoix_tests
     KeyDetectorTests.cpp
     LevelMeterTests.cpp
     ParameterTests.cpp
+    PitchCorrectorTests.cpp
     PitchDetectorTests.cpp
     ProcessorTests.cpp
     ScalesTests.cpp

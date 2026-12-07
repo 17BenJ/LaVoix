@@ -47,6 +47,7 @@ target_sources(LaVoix PRIVATE
     src/PluginProcessor.cpp
     src/dsp/Decimator.cpp
     src/dsp/DeEsser.cpp
+    src/dsp/PitchCorrector.cpp
     src/dsp/PitchDetector.cpp
     src/dsp/VoiceAnalyzer.cpp
     src/music/KeyDetector.cpp
