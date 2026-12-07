@@ -11,12 +11,16 @@ namespace
 constexpr double framesPerSecond = 375.0;
 constexpr double rumbleHz = 45.0;
 
-// Sibilance
-constexpr double hissHz = 3500.0;            // "high" starts here
+// Sibilance. What gives an "s" away is how much of the sound sits high up,
+// not how loud it is. Above 4.5 kHz a sung vowel has next to nothing (a few
+// percent of its energy for the brightest voice, under 10 % for a raw
+// sawtooth), a consonant nearly everything, and a consonant sounding over a
+// held vowel as loud as itself about a third.
+constexpr double hissHz = 4500.0;
 constexpr double envelopeSeconds = 0.003;
-constexpr float shareLow = 0.20f;            // share of high energy where an "s" begins…
-constexpr float shareHigh = 0.55f;           // …and where it is certain
-constexpr float voicedPenalty = 0.25f;       // a clear note must be this much brighter to count
+constexpr float shareLow = 0.10f;            // share of high energy where an "s" begins…
+constexpr float shareHigh = 0.30f;           // …and where it is certain
+constexpr double persistenceSeconds = 0.001;  // a click is all high frequencies too, but does not last
 constexpr double voiceLevelReleaseSeconds = 5.0;
 constexpr float gateOpenDb = -40.0f;         // relative to the recent level of the voice
 constexpr float gateWidthDb = 10.0f;
@@ -66,7 +70,7 @@ void VoiceAnalyzer::prepare (double rate)
     frameHop = juce::jmax (1, (int) std::lround (slowRate / framesPerSecond));
     frameInterval = frameHop * decimation;
 
-    // Sibilants need room above 3.5 kHz; a very low sample rate has none.
+    // Sibilants need room above 4.5 kHz; a very low sample rate has none.
     sibilanceAvailable = rate * 0.45 > hissHz;
 
     if (sibilanceAvailable)
@@ -79,6 +83,7 @@ void VoiceAnalyzer::prepare (double rate)
     envelopeCoefficient = (float) (1.0 - std::exp (-1.0 / (envelopeSeconds * rate)));
     levelRelease = (float) std::exp (-1.0 / (voiceLevelReleaseSeconds * rate));
     crossingDecay = (float) std::exp (-1.0 / (crossingMemorySeconds * rate));
+    persistenceSamples = juce::jmax (1, (int) std::lround (persistenceSeconds * rate));
 
     reset();
 }
@@ -98,6 +103,7 @@ void VoiceAnalyzer::reset() noexcept
     hissFilterB.reset();
     hissEnergy = totalEnergy = voiceLevel = 0.0f;
     lastHiss = 0.0f;
+    persistence = 0;
     crossings = crossingTime = 0.0f;
     sibilance = 0.0f;
     sibilantHz = defaultSibilantHz;
@@ -208,17 +214,12 @@ void VoiceAnalyzer::followSibilance (float sample) noexcept
     if (totalEnergy < silenceEnergy)
     {
         sibilance = 0.0f;
+        persistence = 0;
         return;
     }
 
-    // An "s" is mostly high frequencies, whatever its level. A clearly
-    // sung note has to be far brighter than a consonant to be taken for one.
-    const VoiceFrame& newest = frames[(size_t) ((frameCount - 1) & (numFrames - 1))];
-    const float voicedness = frameCount > 0 && newest.voiced ? newest.clarity : 0.0f;
-    const float low = shareLow + voicedPenalty * voicedness;
-    const float high = shareHigh + voicedPenalty * voicedness;
     const float share = hissEnergy / totalEnergy;
-    float index = juce::jlimit (0.0f, 1.0f, (share - low) / (high - low));
+    float index = juce::jlimit (0.0f, 1.0f, (share - shareLow) / (shareHigh - shareLow));
 
     if (index > 0.0f)
     {
@@ -227,9 +228,11 @@ void VoiceAnalyzer::followSibilance (float sample) noexcept
         index *= juce::jlimit (0.0f, 1.0f, (relativeDb - (gateOpenDb - gateWidthDb)) / gateWidthDb);
     }
 
-    sibilance = index;
+    // Only what lasts is a consonant: a click is over within a few samples.
+    persistence = index > 0.0f ? juce::jmin (persistence + 1, persistenceSamples) : 0;
+    sibilance = persistence >= persistenceSamples ? index : 0.0f;
 
-    if (index > 0.5f)
+    if (sibilance > 0.5f)
     {
         // Count how often the hiss changes sign: that gives its frequency.
         crossings = crossings * crossingDecay + (crossed ? 1.0f : 0.0f);

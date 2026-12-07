@@ -129,6 +129,7 @@ private:
     float envelopeCoefficient = 0.0f, levelRelease = 0.0f, crossingDecay = 0.0f;
     float hissEnergy = 0.0f, totalEnergy = 0.0f, voiceLevel = 0.0f;
     float lastHiss = 0.0f;
+    int persistence = 0, persistenceSamples = 1;
     float crossings = 0.0f, crossingTime = 0.0f;
     float sibilance = 0.0f;
     float sibilantHz = defaultSibilantHz;

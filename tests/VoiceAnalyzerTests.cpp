@@ -275,9 +275,9 @@ TEST_CASE ("indice de sifflance : fort sur un s, nul sur une voyelle", "[analyze
         signal = vowel;
         signal.applyGain (gain);
         const auto onVowel = listen (analyzer, signal).sibilance;
-        // From the first millisecond on: a note that starts from nothing
-        // at full level begins with a click, and a click is high-pitched.
-        CHECK (highest (onVowel, 48, onVowel.size()) <= 0.05f);
+        // From its very first sample: a note that starts from nothing at
+        // full level begins with a click, and a click is no consonant.
+        CHECK (highest (onVowel, 0, onVowel.size()) <= 0.05f);
 
         analyzer.reset();
         signal = breathy;
@@ -296,29 +296,61 @@ TEST_CASE ("indice de sifflance : fort sur un s, nul sur une voyelle", "[analyze
 
 TEST_CASE ("une voix très brillante n'est pas prise pour un s", "[analyzer]")
 {
-    // A clear note with close to a third of its energy above 3.5 kHz: far
-    // brighter than a sung vowel, yet nothing like a consonant.
-    juce::AudioBuffer<float> bright (1, 14400);
-    bright.clear();
+    // As bright as a sawtooth: every partial up to 12 kHz, 6 dB less per
+    // octave. No sung vowel is that bright, and still it is no consonant.
+    for (double hz : { 70.0, 110.0, 220.0, 440.0, 880.0, 1100.0 })
+    {
+        juce::AudioBuffer<float> bright (1, 14400);
+        bright.clear();
 
-    for (int harmonic = 1; harmonic <= 27; ++harmonic)
-        for (int i = 0; i < bright.getNumSamples(); ++i)
-            bright.addSample (0, i, (float) (0.03 * std::pow ((double) harmonic, -0.25)
-                                             * std::sin (juce::MathConstants<double>::twoPi * 220.0 * harmonic * i / sampleRate
-                                                         + 1.7 * harmonic * harmonic)));
+        for (int harmonic = 1; harmonic * hz < 12000.0; ++harmonic)
+            for (int i = 0; i < bright.getNumSamples(); ++i)
+                bright.addSample (0, i, (float) (0.1 / harmonic
+                                                 * std::sin (juce::MathConstants<double>::twoPi * hz * harmonic * i / sampleRate)));
 
-    const float* x = bright.getReadPointer (0);
-    const double share = std::pow (10.0, 0.1 * (bandLevelDb (x, 8192, sampleRate, 3500.0, 24000.0)
-                                                - bandLevelDb (x, 8192, sampleRate, 0.0, 24000.0)));
-    REQUIRE (share > 0.25);
-    REQUIRE (share < 0.35);
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (sampleRate);
+        const auto heard = listen (analyzer, bright);
 
-    VoiceAnalyzer analyzer;
-    analyzer.prepare (sampleRate);
-    const auto heard = listen (analyzer, bright);
+        INFO ("note " << hz << " Hz");
+        CHECK (highest (heard.sibilance, 2400, heard.sibilance.size()) <= 0.05f);
+    }
+}
 
-    REQUIRE (heard.frames.back().frame.voiced);
-    CHECK (highest (heard.sibilance, 2400, heard.sibilance.size()) <= 0.05f);
+TEST_CASE ("un s mêlé à une voyelle est entendu, un s très faible sous la voyelle ne l'est pas", "[analyzer]")
+{
+    for (double midi : { 45.0, 57.0, 69.0 })
+    {
+        const auto vowel = voiceAt (sampleRate, midi, 0.4);
+        INFO ("note " << midi);
+
+        // As loud as the vowel (same RMS level, within a few dB).
+        auto mixed = vowel;
+        mixed.addFrom (0, 9600, synthSibilant (sampleRate, 9600, 6500.0, 0.4f, 12u), 0, 0, 9600);
+
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (sampleRate);
+        const auto loud = listen (analyzer, mixed).sibilance;
+        CHECK (highest (loud, 0, 9600) <= 0.05f);
+
+        // Hiss is restless: over a few milliseconds its share of the sound
+        // dips now and then. Nearly always certain, never in doubt.
+        double sum = 0.0;
+
+        for (size_t i = 9600 + 240; i < 19200; ++i)
+            sum += loud[i];
+
+        CHECK (sum / (19200 - 9600 - 240) >= 0.95);
+        CHECK (lowest (loud, 9600 + 240, 19200) >= 0.7f);
+
+        // Some 25 dB under the vowel: part of the sound, not a consonant.
+        auto faint = vowel;
+        faint.addFrom (0, 9600, synthSibilant (sampleRate, 9600, 6500.0, 0.03f, 12u), 0, 0, 9600);
+
+        analyzer.reset();
+        const auto quiet = listen (analyzer, faint).sibilance;
+        CHECK (highest (quiet, 0, quiet.size()) <= 0.05f);
+    }
 }
 
 TEST_CASE ("une voix qui devient rauque garde sa note", "[analyzer]")
@@ -349,6 +381,29 @@ TEST_CASE ("une voix qui devient rauque garde sa note", "[analyzer]")
     }
 
     CHECK (checked > 50);
+}
+
+TEST_CASE ("un clic n'est pas un s", "[analyzer]")
+{
+    // Clicks in a held vowel: a bad edit, a digital glitch. All high
+    // frequencies, but gone within a few samples.
+    auto clicked = voiceAt (sampleRate, 57.0, 0.5);
+
+    for (int position : { 6000, 12000, 18000 })
+        clicked.setSample (0, position, clicked.getSample (0, position) + 0.5f);
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto heard = listen (analyzer, clicked).sibilance;
+    CHECK (highest (heard, 0, heard.size()) <= 0.05f);
+
+    // A consonant as short as 5 ms is still heard.
+    auto brief = voiceAt (sampleRate, 57.0, 0.5);
+    brief.addFrom (0, 12000, synthSibilant (sampleRate, 240, 6500.0, 0.4f, 9u), 0, 0, 240);
+
+    analyzer.reset();
+    const auto onBrief = listen (analyzer, brief).sibilance;
+    CHECK (highest (onBrief, 12000, 12480) >= 0.9f);
 }
 
 TEST_CASE ("le souffle entre deux phrases n'est pas pris pour un s", "[analyzer]")
