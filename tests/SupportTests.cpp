@@ -42,6 +42,28 @@ TEST_CASE ("la voix de synthèse chante la note demandée, à la crête demandé
     CHECK (voice.getMagnitude (0, 24000) == Approx (0.25f).margin (0.001));
 }
 
+TEST_CASE ("une mesure de fréquence ne vaut que là où il y a un partiel", "[support]")
+{
+    const auto voice = synthVoice (steadyVoice (57.0), 48000);
+    const float* x = voice.getReadPointer (0) + 4800;
+    constexpr int length = 28800;
+
+    CHECK (hasPartialNear (x, length, sampleRate, 220.0));
+    CHECK (hasPartialNear (x, length, sampleRate, 220.0 * std::pow (2.0, 0.4 / 12.0))); // 40 cents away
+    CHECK (hasPartialNear (x, length, sampleRate, 440.0));                              // its second harmonic
+
+    // Nothing sings at these frequencies, where measureFrequency would
+    // still answer with a figure close to the one it was given.
+    CHECK_FALSE (hasPartialNear (x, length, sampleRate, 110.0));
+    CHECK_FALSE (hasPartialNear (x, length, sampleRate, 220.0 * std::pow (2.0, 1.0 / 12.0)));
+    CHECK_FALSE (hasPartialNear (x, length, sampleRate, 330.0));
+    CHECK (std::abs (centsBetween (measureFrequency (x, length, sampleRate, 110.0), 110.0)) < 100.0);
+
+    juce::AudioBuffer<float> nothing (1, length);
+    nothing.clear();
+    CHECK_FALSE (hasPartialNear (nothing.getReadPointer (0), length, sampleRate, 220.0));
+}
+
 TEST_CASE ("la mesure de fréquence suit un vibrato", "[support]")
 {
     auto spec = steadyVoice (57.0);

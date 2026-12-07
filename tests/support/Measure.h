@@ -183,6 +183,20 @@ inline double measureFrequency (const float* x, int length, double sampleRate, d
     return nearHz + phaseAdvance * sampleRate / (2.0 * juce::MathConstants<double>::pi * offset);
 }
 
+/** Whether a partial really stands near `nearHz`: within 60 cents of it,
+    holding most of what lies within two semitones and a real share of the
+    whole sound. measureFrequency answers `nearHz` itself when nothing is
+    there, so its figure means something only where this is true. */
+inline bool hasPartialNear (const float* x, int length, double sampleRate, double nearHz)
+{
+    const double width = juce::jmax (4.0 * sampleRate / length, 0.035 * nearHz);
+    const double near = bandLevelDb (x, length, sampleRate, nearHz - width, nearHz + width);
+    const double around = bandLevelDb (x, length, sampleRate, nearHz / 1.12, nearHz * 1.12);
+    const double all = bandLevelDb (x, length, sampleRate, 0.0, 0.5 * sampleRate);
+
+    return near >= around - 1.0 && near >= all - 30.0 && near > -80.0;
+}
+
 /** measureFrequency on a sliding window: entry i describes the stretch
     centred on sample i × hop + window / 2. */
 inline std::vector<double> trackFrequency (const float* x, int length, double sampleRate, double nearHz,
