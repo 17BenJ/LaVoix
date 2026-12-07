@@ -148,7 +148,8 @@ mono), et appliquent le même traitement aux deux canaux.
   l'autotune, note chantée, vumètres. Ce que montre la fenêtre correspond au
   son qui sort au même moment, à 50 ms près.
 - **L'étape 2 ne bouge pas.** Avec les trois nouveaux modules éteints, le
-  plugin rend le même son qu'à l'étape 2, simplement plus tard.
+  plugin rend le même son qu'à l'étape 2, simplement plus tard. Seule
+  exception voulue : le de-esser sur un bruit de fond seul (5.6).
 
 ### 5.3 Anti-pop
 
@@ -178,7 +179,9 @@ d'une seconde.
   respirations plus fortes que le plafond sont ramenées au plafond, les plus
   douces restent telles quelles : vers le milieu, seules les **fortes**
   respirations sont touchées et deviennent discrètes. À 100 %, tout ce qui
-  est reconnu comme respiration est retiré (silence).
+  est reconnu comme respiration est retiré : ramené au niveau du bruit de
+  fond de la prise, pas plus bas, pour qu'on n'entende pas un « trou » à la
+  place.
 - **Réglage Sensibilité** : ce qui compte comme une respiration. Bas =
   seulement les respirations évidentes ; haut = aussi les courtes et les
   faibles, avec plus de risque de toucher une consonne.
@@ -330,7 +333,8 @@ Par des mesures rejouées à chaque fabrication, sur des sons de synthèse :
   100 Hz) et un ronflement continu ne bougent pas.
 - **Respirations** : un souffle de 300 à 600 ms, 20 dB sous la voix, entre
   deux phrases, est baissé d'au moins 40 dB à 100 %, y compris ses 20
-  premières millisecondes ; à mi-course, un souffle fort est ramené au
+  premières millisecondes ; avec un bruit de fond sous la prise, il s'arrête
+  au niveau de ce bruit ; à mi-course, un souffle fort est ramené au
   plafond et un souffle faible ne bouge pas ; un « f » de 100 ms suivi d'une
   voyelle, un « s », un « f » de fin de mot ne bougent pas (1 dB) ; un bruit
   de fond continu ne pompe pas.
@@ -339,8 +343,8 @@ Par des mesures rejouées à chaque fabrication, sur des sons de synthèse :
   ne bouge pas (0,5 dB) ; un « t » suivi d'une voyelle ne bouge pas.
 - **De-esser** : sur un bruit de fond seul, aucune réduction.
 - **Étape 2 intacte** : des rendus de référence sont capturés avant les
-  travaux ; modules éteints, le nouveau rendu leur est identique, au retard
-  près.
+  travaux, sur des sons sans bruit de fond seul ; modules éteints, le nouveau
+  rendu leur est identique, au retard près.
 - **Projets existants** : un état enregistré par la version précédente se
   recharge avec les trois modules éteints.
 - **Latence** : le retard mesuré est le retard déclaré, quelle que soit la
@@ -363,7 +367,10 @@ elle n'entre dans les tests du dépôt qu'avec son accord.
 1. **Fondations** — fait.
 2. **De-esser et Autotune** — fait.
 3. **Nettoyage** : ce document, sections 5, 7 et 8, et la notice mise à
-   jour.
+   jour. Livrée en deux temps : d'abord le plugin de l'étape 2 avec le
+   nouveau retard seul, pour que l'utilisateur sente les 0,2 s dans Ableton
+   et puisse dire non avant que le reste soit bâti dessus ; puis les trois
+   modules.
 4. **Effets liés à la voix** : Harmonies, Doubleur, Formant ; menu des
    presets et premiers presets.
 5. **Les sept autres effets** et la liste complète des presets.
@@ -391,7 +398,9 @@ elle n'entre dans les tests du dépôt qu'avec son accord.
   non enregistré et un seul à la fois.
 - Les trois modules allumés par défaut sur des valeurs douces, éteints dans
   les projets existants.
-- Quantité des respirations conçue comme un plafond (les fortes d'abord).
+- Quantité des respirations conçue comme un plafond (les fortes d'abord) ;
+  à 100 %, on s'arrête au bruit de fond de la prise plutôt qu'au silence.
+- L'étape livrée en deux temps, le retard seul d'abord.
 - Ordre dans la chaîne : Anti-pop, Bouche, Respirations, De-esser.
 - Le de-esser ne réagit plus au bruit de fond seul.
 - Presets : ce qu'ils règlent et ne règlent pas, « Par défaut », la mention
