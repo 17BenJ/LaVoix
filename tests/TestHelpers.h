@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <cstring>
+#include <functional>
 #include <vector>
 
 namespace testing
@@ -46,7 +47,8 @@ inline bool prepare (juce::AudioProcessor& processor, int inputChannels, int out
 inline juce::AudioBuffer<float> render (juce::AudioProcessor& processor,
                                         const juce::AudioBuffer<float>& input,
                                         int outputChannels,
-                                        const std::vector<int>& blockPattern)
+                                        const std::vector<int>& blockPattern,
+                                        const std::function<void (int blockIndex)>& beforeBlock = nullptr)
 {
     const int inputChannels = input.getNumChannels();
     const int totalSamples = input.getNumSamples();
@@ -71,6 +73,9 @@ inline juce::AudioBuffer<float> render (juce::AudioProcessor& processor,
             else
                 juce::FloatVectorOperations::fill (block.getWritePointer (ch), 123.0f, count);
         }
+
+        if (beforeBlock != nullptr)
+            beforeBlock ((int) patternIndex - 1);
 
         processor.processBlock (block, midi);
 

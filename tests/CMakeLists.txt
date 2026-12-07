@@ -6,6 +6,7 @@ FetchContent_MakeAvailable(Catch2)
 
 add_executable(lavoix_tests
     TestMain.cpp
+    ParameterTests.cpp
     ProcessorTests.cpp)
 
 # The tests reuse the plugin's own compiled code and JUCE build settings,

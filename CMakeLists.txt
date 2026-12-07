@@ -43,7 +43,8 @@ juce_add_plugin(LaVoix
 
 target_sources(LaVoix PRIVATE
     src/PluginEditor.cpp
-    src/PluginProcessor.cpp)
+    src/PluginProcessor.cpp
+    src/params/ParameterLayout.cpp)
 
 target_include_directories(LaVoix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -60,6 +61,11 @@ target_link_libraries(LaVoix
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# Source files contain accented text; make every compiler read them as UTF-8.
+if(MSVC)
+    target_compile_options(LaVoix PUBLIC /utf-8)
+endif()
 
 # GCC otherwise runs its link-time optimisation on a single core.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

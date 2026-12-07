@@ -38,6 +38,31 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+    //==========================================================================
+    /** All automatable parameters. */
+    juce::AudioProcessorValueTreeState& getState() noexcept { return state; }
+
+    /** The notes of the "Personnalisée" scale: 12 bits, bit 0 = Do. Saved with
+        the project but not automatable. Never empty. */
+    int getCustomNotes() const noexcept { return customNotes.load(); }
+    void setCustomNotes (int mask) noexcept;
+
 private:
+    static constexpr int allNotes = 0xFFF;
+    static constexpr int stateVersion = 1;
+    static constexpr double gainSmoothingSeconds = 0.02;
+
+    using SmoothedGain = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>;
+
+    void applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain,
+                    const std::atomic<float>& decibels) noexcept;
+
+    juce::AudioProcessorValueTreeState state;
+    std::atomic<int> customNotes { allNotes };
+
+    std::atomic<float>* inGainDb = nullptr;
+    std::atomic<float>* outGainDb = nullptr;
+    SmoothedGain inGain, outGain;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LaVoixProcessor)
 };
