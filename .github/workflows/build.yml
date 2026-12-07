@@ -152,6 +152,7 @@ jobs:
           mkdir -p dist/LaVoix-macOS
           cp -R "$VST3" "$AU" dist/LaVoix-macOS/
           cp packaging/INSTALLATION.txt dist/LaVoix-macOS/
+          cp LICENSE dist/LaVoix-macOS/LICENSE.txt
           cd dist
           ditto -c -k --keepParent LaVoix-macOS LaVoix-macOS.zip
 
@@ -193,6 +194,7 @@ jobs:
           New-Item -ItemType Directory -Force dist/LaVoix-Windows | Out-Null
           Copy-Item -Recurse $env:VST3 dist/LaVoix-Windows/
           Copy-Item packaging/INSTALLATION.txt dist/LaVoix-Windows/
+          Copy-Item LICENSE dist/LaVoix-Windows/LICENSE.txt
           Compress-Archive -Path dist/LaVoix-Windows -DestinationPath dist/LaVoix-Windows.zip
 
       - uses: actions/upload-artifact@v7
@@ -229,7 +231,7 @@ jobs:
         run: |
           ls -l paquets
           {
-            echo "Fabrication automatique de LaVoix — étape 1 sur 5 : l'interface est complète, le son n'est pas encore traité."
+            echo "Fabrication automatique de LaVoix — étape 2 sur 5 : le de-esser et l'autotune fonctionnent ; les effets créatifs sont dans la fenêtre mais n'agissent pas encore."
             echo
             echo "- Code de fabrication : **${GITHUB_SHA::7}** (le même s'affiche en haut de la fenêtre du plugin)"
             echo "- Branche : $BRANCHE"

@@ -6,17 +6,41 @@ Un plugin tout-en-un pour travailler les voix dans Ableton Live : de-esser intel
 
 ## Où on en est
 
-**Étape 1 sur 5 — les fondations.** La fenêtre est complète et tous les réglages existent, mais **le son n'est pas encore traité** : la voix ressort telle qu'elle est entrée (seuls les gains d'entrée et de sortie agissent). Cette étape sert à vérifier que le plugin s'installe et s'ouvre bien dans Ableton.
+**Étape 2 sur 5 — le de-esser et l'autotune.** Le plugin traite maintenant le son : le de-esser adoucit les « s » et l'autotune ramène les notes dans la gamme, qu'il trouve en écoutant la voix. Les dix effets créatifs sont déjà dans la fenêtre mais **n'agissent pas encore** : ils arrivent aux étapes 3 et 4.
 
 | Étape | Contenu | État |
 |---|---|---|
 | 1 | Plugin installable, fenêtre complète, réglages enregistrés avec le projet | faite |
-| 2 | De-esser et autotune (détection de la gamme, Écoute / Verrou) | à venir |
+| 2 | De-esser et autotune (détection de la gamme, Écoute / Verrou) | faite |
 | 3 | Harmonies, Doubleur, Formant | à venir |
 | 4 | Saturation, Lo-fi, Modulation, Stutter, Reverse, Delay, Reverb, préréglages | à venir |
 | 5 | Réglage fin à l'oreille, d'après tes retours | à venir |
 
 Le détail de ce qui est prévu se trouve dans le [document de conception](docs/superpowers/specs/2026-12-07-lavoix-design.md).
+
+## Comment s'en servir
+
+Glisse LaVoix sur la piste de voix et lance la lecture.
+
+**De-esser** (à gauche). Il repère tout seul les « s », « ch », « f » et les baisse au moment où ils passent, sans toucher au reste.
+
+- **Quantité** : de combien les sifflantes sont baissées.
+- **Douceur** : vers la gauche, le de-esser agit franchement, d'un coup, et relâche vite ; vers la droite, il dose selon la force du sifflement et relâche lentement (plus doux, plus naturel).
+- **Écoute** : fait entendre uniquement ce qui est retiré, pour régler à l'oreille. À couper ensuite.
+- La barre **Réduction** montre de combien de décibels le son est baissé à chaque sifflante.
+
+**Autotune** (au centre).
+
+- **Écoute** : le plugin cherche la gamme du morceau en écoutant la voix. Tant qu'il n'est pas sûr, il corrige vers la note la plus proche, toutes notes confondues. Dès qu'il a entendu assez de notes différentes (compte une dizaine de secondes de chant), il affiche la gamme trouvée et corrige dans cette gamme.
+- **Verrou** : la gamme est fixée. Un clic sur « Verrou » reprend la gamme qui vient d'être trouvée ; tu peux aussi choisir toi-même la tonique et la gamme, ou cliquer sur les touches du clavier pour autoriser ou interdire une note.
+- **Verrouille avant d'exporter.** En Écoute, la gamme est retrouvée à chaque lecture : le début d'un export pourrait ne pas être corrigé comme tu l'as entendu. Une fois verrouillé, le résultat est le même à chaque fois.
+- Un clic sur « Écoute » alors qu'on y est déjà fait repartir l'écoute de zéro (utile si le morceau change de gamme).
+- **Vitesse** : à fond, la note saute tout de suite sur la bonne hauteur (effet « autotune » marqué) ; plus bas, elle y glisse en douceur.
+- **Humaniser** : garde le vibrato et les petites variations des notes tenues, pour un résultat naturel.
+- **Quantité** : dose la correction, de 0 % (rien) à 100 % (pile sur la note).
+- Sur le clavier, un point montre la note chantée et un contour clair la note visée. En dessous, deux courbes : la note chantée (terne) et la note corrigée (en couleur).
+
+LaVoix retarde le son de 45 millièmes de seconde, le temps d'analyser la voix. Ableton compense ce retard tout seul : à la lecture et à l'export, la voix reste calée sur le reste du morceau.
 
 ## Télécharger
 
@@ -53,7 +77,7 @@ Pourquoi le Terminal ? LaVoix n'est pas enregistré auprès d'Apple (il faudrait
 ### Dans Ableton Live
 
 1. Ouvre les Préférences (« Réglages » dans Live 12), onglet Plug-Ins.
-2. Active les dossiers système VST3. Sur Mac, active aussi les Audio Units.
+2. Active les dossiers système VST3. Sur Mac, active aussi les Audio Units v2 (c'est le format de LaVoix sur Mac).
 3. Clique sur « Rescanner ».
 4. LaVoix apparaît dans le navigateur, sous Plug-Ins. Glisse-le sur une piste audio.
 
@@ -65,11 +89,17 @@ Pour savoir quelle version tu as : en haut de la fenêtre du plugin, à côté d
 
 ### Pendant l'enregistrement
 
-LaVoix est fait pour travailler une voix déjà enregistrée. Pour une prise, écoute-toi sans le plugin : à partir de l'étape 2, il ajoutera un léger retard, qu'Ableton compense tout seul au mixage mais qui gêne dans le casque pendant qu'on chante.
+LaVoix est fait pour travailler une voix déjà enregistrée. Pour une prise, écoute-toi sans le plugin (désactive-le le temps d'enregistrer) : son retard de 45 millièmes de seconde, qu'Ableton compense tout seul à la lecture, s'entend dans le casque pendant qu'on chante.
 
 ## Pour les curieux : fabriquer le plugin soi-même
 
 Il faut CMake (3.22 ou plus récent) et un compilateur C++17. JUCE et Catch2 sont téléchargés automatiquement.
+
+Sous Linux (pour les tests seulement, le plugin n'y est pas distribué), il faut d'abord ces paquets :
+
+```bash
+sudo apt-get install -y ninja-build xvfb xauth libasound2-dev libjack-jackd2-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev
+```
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -81,6 +111,18 @@ cmake --build build --config Release
 
 ```bash
 ctest --test-dir build -C Release --output-on-failure
+```
+
+Sous Linux, les tests ouvrent la fenêtre du plugin : sans écran, lance-les avec `xvfb-run -a` devant la commande.
+
+Pour écouter ou mesurer le traitement sans ouvrir Ableton, l'outil `lavoix_render` fait passer un fichier WAV (ou une phrase de synthèse, `demo`) dans le plugin :
+
+```bash
+cmake --build build --config Release --target lavoix_render
+```
+
+```bash
+build/lavoix_render demo sortie.wav tuneLock=1 tuneKey=9 tuneScale=1 --spectrogramme spectrogramme.png
 ```
 
 À chaque envoi de code, GitHub refait tout cela pour Mac et Windows, lance les tests et le validateur [pluginval](https://github.com/Tracktion/pluginval), puis publie le résultat (voir [`.github/workflows/build.yml`](.github/workflows/build.yml)).

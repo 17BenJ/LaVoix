@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # Must be set before project(): the oldest macOS the plugin will load on.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
 
-project(LaVoix VERSION 0.1.0)
+project(LaVoix VERSION 0.2.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -87,7 +87,7 @@ endif()
 message(STATUS "LaVoix build id: ${LAVOIX_BUILD_ID}")
 # Only this file sees the code, so a new commit recompiles one file, not all.
 set_source_files_properties(src/BuildInfo.cpp PROPERTIES
-    COMPILE_DEFINITIONS "LAVOIX_BUILD_ID=\"${LAVOIX_BUILD_ID}\"")
+    COMPILE_DEFINITIONS "LAVOIX_BUILD_ID=\"${LAVOIX_BUILD_ID}\";LAVOIX_VERSION=\"${PROJECT_VERSION}\"")
 
 target_compile_definitions(LaVoix PUBLIC
     JUCE_WEB_BROWSER=0
@@ -124,7 +124,8 @@ if(LAVOIX_BUILD_TESTS)
     add_executable(lavoix_snapshot tools/Snapshot.cpp)
     target_link_libraries(lavoix_snapshot PRIVATE LaVoix)
     target_include_directories(lavoix_snapshot PRIVATE
-        $<TARGET_PROPERTY:LaVoix,INCLUDE_DIRECTORIES>)
+        $<TARGET_PROPERTY:LaVoix,INCLUDE_DIRECTORIES>
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     target_compile_definitions(lavoix_snapshot PRIVATE
         $<TARGET_PROPERTY:LaVoix,COMPILE_DEFINITIONS>)
 

@@ -3,6 +3,7 @@
 #include "Controls.h"
 #include "PitchTrace.h"
 #include "ScaleKeyboard.h"
+#include "music/KeyDetector.h"
 
 class LaVoixProcessor;
 
@@ -13,7 +14,13 @@ class AutotunePanel final : public ModulePanel
 public:
     explicit AutotunePanel (LaVoixProcessor& owner);
 
+    /** Brings everything in line with the plugin: settings, scale heard,
+        notes sung since the last call. */
     void refresh() override;
+
+    /** What the line next to the title says: the scale in use when locked,
+        otherwise what the listening has found so far. */
+    static juce::String scaleText (bool locked, int key, scales::Type type, const KeyDetector::Estimate& heard);
 
 protected:
     void layoutContent (juce::Rectangle<int> area) override;
@@ -23,6 +30,7 @@ private:
 
     /** A manual choice of scale ends the listening phase. */
     void lockScale();
+    void lockSwitchClicked (bool verrou);
     void noteClicked (int note);
 
     LaVoixProcessor& owner;

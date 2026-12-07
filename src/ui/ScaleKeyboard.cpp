@@ -1,5 +1,7 @@
 #include "ScaleKeyboard.h"
 
+#include <cmath>
+
 namespace
 {
 constexpr int numWhiteKeys = 7;
@@ -17,6 +19,15 @@ int whiteIndexFor (int note)
     static constexpr int index[12] = { 0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6 };
     return index[note];
 }
+
+/** The key of the nearest note, whatever its octave; -1 for "no note". */
+int keyOf (float note)
+{
+    if (! (note >= 0.0f && note <= 127.0f))
+        return -1;
+
+    return (int) std::lround (note) % 12;
+}
 } // namespace
 
 ScaleKeyboard::ScaleKeyboard()
@@ -30,6 +41,18 @@ void ScaleKeyboard::setMask (scales::Mask newMask)
     if (newMask != mask)
     {
         mask = newMask;
+        repaint();
+    }
+}
+
+void ScaleKeyboard::setLiveNotes (float sungNote, float targetNote)
+{
+    const int sung = keyOf (sungNote), target = keyOf (targetNote);
+
+    if (sung != sungKey || target != targetKey)
+    {
+        sungKey = sung;
+        targetKey = target;
         repaint();
     }
 }
@@ -87,6 +110,25 @@ void ScaleKeyboard::paint (juce::Graphics& g)
             g.setFont (theme::font (black ? 9.5f : 11.0f, lit));
             g.drawText (scales::noteName (note), key.withTrimmedBottom (4.0f).toNearestInt(),
                         juce::Justification::centredBottom, false);
+
+            // The note the autotune is aiming for: a bright outline.
+            if (note == targetKey)
+            {
+                g.setColour (theme::text);
+                g.drawRoundedRectangle (key.reduced (1.5f), 4.0f, 2.0f);
+            }
+
+            // The note being sung: a dot.
+            if (note == sungKey)
+            {
+                const float diameter = black ? 7.0f : 9.0f;
+                const auto dot = juce::Rectangle<float> (diameter, diameter)
+                                     .withCentre ({ key.getCentreX(), key.getY() + (black ? 11.0f : 14.0f) });
+                g.setColour (theme::background);
+                g.fillEllipse (dot.expanded (1.5f));
+                g.setColour (theme::text);
+                g.fillEllipse (dot);
+            }
         }
     }
 }

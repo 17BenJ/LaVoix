@@ -5,10 +5,9 @@
 
 namespace
 {
-const char* const listeningText = "Écoute… verrouille avant d'exporter";
-
 /** Two-position switch: "Écoute" (the plugin works the scale out by
-    listening) on the left, "Verrou" (the scale is fixed) on the right. */
+    listening) on the left, "Verrou" (the scale is fixed) on the right.
+    It shows the parameter; what a click does is up to the panel. */
 class LockSwitch final : public ParamControl
 {
 public:
@@ -46,9 +45,12 @@ public:
 
     void mouseUp (const juce::MouseEvent& event) override
     {
-        if (getLocalBounds().toFloat().contains (event.position))
-            setValueFromUser (event.position.x >= (float) getWidth() * 0.5f ? 1.0f : 0.0f);
+        if (getLocalBounds().toFloat().contains (event.position) && onClick != nullptr)
+            onClick (event.position.x >= (float) getWidth() * 0.5f);
     }
+
+    /** Called with the half that was clicked: true for "Verrou". */
+    std::function<void (bool verrou)> onClick;
 
 private:
     juce::ParameterAttachment attachment;
@@ -58,7 +60,6 @@ private:
 AutotunePanel::AutotunePanel (LaVoixProcessor& ownerToUse)
     : ModulePanel (ownerToUse.getState(), autotuneModule(), theme::autotune),
       owner (ownerToUse),
-      lock (std::make_unique<LockSwitch> (ownerToUse.getState())),
       tonic (ownerToUse.getState(), ParamIDs::tuneKey, ChoiceControl::LabelPlacement::above),
       scale (ownerToUse.getState(), ParamIDs::tuneScale, ChoiceControl::LabelPlacement::above),
       speed (ownerToUse.getState(), ParamIDs::tuneSpeed, theme::autotune),
@@ -70,6 +71,10 @@ AutotunePanel::AutotunePanel (LaVoixProcessor& ownerToUse)
     scaleLabel.setColour (juce::Label::textColourId, theme::textDim);
     scaleLabel.setJustificationType (juce::Justification::centredLeft);
     scaleLabel.setInterceptsMouseClicks (false, false);
+
+    auto lockSwitch = std::make_unique<LockSwitch> (state);
+    lockSwitch->onClick = [this] (bool verrou) { lockSwitchClicked (verrou); };
+    lock = std::move (lockSwitch);
 
     tonic.onUserChange = [this] { lockScale(); };
     scale.onUserChange = [this] { lockScale(); };
@@ -89,8 +94,20 @@ bool AutotunePanel::isLocked() const
 
 void AutotunePanel::lockScale()
 {
-    if (! isLocked())
-        lock->setValueFromUser (1.0f);
+    // The scale was just chosen by hand: it is kept as it is.
+    owner.lockScale (false);
+}
+
+void AutotunePanel::lockSwitchClicked (bool verrou)
+{
+    if (verrou)
+        owner.lockScale (true); // keeps the scale that has just been heard
+    else if (isLocked())
+        lock->setValueFromUser (0.0f);
+    else
+        owner.restartListening(); // already listening: start again from nothing
+
+    refresh();
 }
 
 void AutotunePanel::noteClicked (int note)
@@ -102,21 +119,47 @@ void AutotunePanel::noteClicked (int note)
     refresh();
 }
 
+juce::String AutotunePanel::scaleText (bool locked, int key, scales::Type type, const KeyDetector::Estimate& heard)
+{
+    if (locked)
+        return "Gamme : " + scales::displayName (key, type);
+
+    auto text = theme::utf8 ("Écoute… ");
+
+    if (heard.confidence != KeyDetector::Confidence::none)
+    {
+        // A guess is shown as a question until the listening is sure of it.
+        text << scales::displayName (heard.tonic, heard.minor ? scales::Type::minor : scales::Type::major)
+             << theme::utf8 (heard.confidence == KeyDetector::Confidence::sure ? " · " : " ? · ");
+    }
+
+    return text + theme::utf8 ("verrouille avant d'exporter");
+}
+
 void AutotunePanel::refresh()
 {
     ModulePanel::refresh();
 
+    auto& voice = owner.getSignalPath();
     const int key = juce::roundToInt (state.getRawParameterValue (ParamIDs::tuneKey)->load());
     const auto type = (scales::Type) juce::roundToInt (state.getRawParameterValue (ParamIDs::tuneScale)->load());
-
-    // While listening, nothing is imposed yet: all twelve notes are allowed.
     const bool locked = isLocked();
-    const auto mask = locked ? scales::maskFor (key, type, (scales::Mask) owner.getCustomNotes())
-                             : scales::allNotes;
-    const auto text = locked ? "Gamme : " + scales::displayName (key, type)
-                             : theme::utf8 (listeningText);
+    const auto heard = voice.getKeyEstimate();
 
+    // While listening, a scale is imposed only once the plugin is sure of it.
+    const auto mask = locked ? scales::maskFor (key, type, (scales::Mask) owner.getCustomNotes())
+                    : heard.confidence == KeyDetector::Confidence::sure ? heard.mask
+                                                                         : scales::allNotes;
     keyboard.setMask (mask);
+    trace.setMask (mask);
+    keyboard.setLiveNotes (voice.getSungNote(), voice.getTargetNote());
+
+    PitchPoint fresh[64];
+
+    for (int count = 0; (count = voice.getPitchHistory().pull (fresh, 64)) > 0;)
+        trace.addPoints (fresh, count);
+
+    const auto text = scaleText (locked, key, type, heard);
 
     if (scaleLabel.getText() != text)
     {

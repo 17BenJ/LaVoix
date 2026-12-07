@@ -3,11 +3,14 @@
 //
 //   lavoix_snapshot <output.png> [effect index 0-9] [demo]
 //
-// "demo" switches a few modules on and feeds some sound, for a livelier picture.
+// "demo" switches a few modules on and sings a phrase to the plugin, so that
+// the picture shows it at work.
 
 #include "BuildInfo.h"
 #include "PluginProcessor.h"
 #include "params/ParamIDs.h"
+#include "support/Phrases.h"
+#include "ui/DeEsserPanel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -34,14 +37,34 @@ void applyDemoState (LaVoixProcessor& processor)
     processor.setRateAndBufferSizeDetails (48000.0, 512);
     processor.prepareToPlay (48000.0, 512);
 
+    // A phrase stopped in the middle of its last note, just after an "s".
+    const auto phrase = testing::demoPhrase();
+    const int length = (int) (4.85 * 48000.0);
+
     juce::AudioBuffer<float> buffer (2, 512);
     juce::MidiBuffer midi;
 
-    for (int ch = 0; ch < 2; ++ch)
-        for (int i = 0; i < 512; ++i)
-            buffer.setSample (ch, i, 0.3f * std::sin (0.05f * (float) i));
+    for (int position = 0; position + 512 <= length; position += 512)
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            buffer.copyFrom (ch, 0, phrase, 0, position, 512);
 
-    processor.processBlock (buffer, midi);
+        processor.processBlock (buffer, midi);
+    }
+}
+
+DeEsserPanel* findDeEsser (juce::Component& parent)
+{
+    for (auto* child : parent.getChildren())
+    {
+        if (auto* panel = dynamic_cast<DeEsserPanel*> (child))
+            return panel;
+
+        if (auto* panel = findDeEsser (*child))
+            return panel;
+    }
+
+    return nullptr;
 }
 } // namespace
 
@@ -59,13 +82,24 @@ int main (int argc, char* argv[])
     if (argc >= 3)
         processor.setSelectedEffect (juce::String (argv[2]).getIntValue());
 
-    if (argc >= 4 && juce::String (argv[3]) == "demo")
+    const bool demo = argc >= 4 && juce::String (argv[3]) == "demo";
+
+    if (demo)
         applyDemoState (processor);
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
 
-    // Give the window's timer a moment to pick up meters and state.
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+    // Give the window's timer a moment to pick up meters and state: in the
+    // demo, until the de-esser shows what it has just done.
+    const auto* deEsser = findDeEsser (*editor);
+
+    for (int waited = 0; waited < 1000; waited += 10)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (demo && deEsser != nullptr ? deEsser->getShownReductionDb() > 0.0f : waited >= 140)
+            break;
+    }
 
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     const auto file = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);

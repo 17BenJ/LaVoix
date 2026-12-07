@@ -19,11 +19,12 @@ LaVoixEditor::LaVoixEditor (LaVoixProcessor& ownerToUse)
     : juce::AudioProcessorEditor (ownerToUse),
       owner (ownerToUse),
       header (ownerToUse.getState()),
-      deEsser (ownerToUse.getState()),
+      deEsser (ownerToUse),
       autotune (ownerToUse),
       effects (ownerToUse)
 {
     setLookAndFeel (&lookAndFeel);
+    setOpaque (true); // paint() fills the whole window
 
     for (auto* component : std::initializer_list<juce::Component*> { &header, &deEsser, &autotune, &effects })
         surface.addAndMakeVisible (component);
@@ -91,5 +92,6 @@ void LaVoixEditor::timerCallback()
     lastTickMs = now;
 
     header.setLevels (owner.getInputMeter().read(), owner.getOutputMeter().read(), elapsed);
+    deEsser.tick (elapsed);
     refresh();
 }

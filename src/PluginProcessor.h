@@ -56,7 +56,7 @@ public:
     /** The notes of the "Personnalisée" scale: 12 bits, bit 0 = Do. Saved with
         the project but not automatable. Never empty. */
     int getCustomNotes() const noexcept { return customNotes.load(); }
-    void setCustomNotes (int mask) noexcept;
+    void setCustomNotes (int mask);
 
     /** Which of the ten effects has its settings shown in the window (0-9).
         Saved with the project so the window reopens as it was left. */

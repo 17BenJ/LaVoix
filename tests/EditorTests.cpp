@@ -2,11 +2,16 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "TestHelpers.h"
+#include "music/KeyDetector.h"
 #include "music/Scales.h"
 #include "params/ParamIDs.h"
+#include "support/Phrases.h"
+#include "ui/AutotunePanel.h"
 #include "ui/Controls.h"
+#include "ui/DeEsserPanel.h"
 #include "ui/MeterBar.h"
 #include "ui/ModuleCatalog.h"
+#include "ui/PitchTrace.h"
 #include "ui/ScaleKeyboard.h"
 
 #include <catch2/catch_approx.hpp>
@@ -14,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <set>
 #include <vector>
@@ -1015,4 +1021,556 @@ TEST_CASE ("l'en-tête affiche le code de fabrication", "[editor]")
     // Fully shown, and clear of the input gain to its right.
     CHECK (label.getWidth() >= juce::GlyphArrangement::getStringWidthInt (label.getFont(), label.getText()));
     CHECK (label.getRight() <= require<ParamControl> (*editor, ParamIDs::inGain).getX());
+}
+
+//==============================================================================
+// Stage 2: the window shows what the processing is doing.
+
+namespace
+{
+constexpr float minorScale = (float) (int) scales::Type::minor;
+constexpr float chromaticScale = (float) (int) scales::Type::chromatic;
+
+/** A window on a plugin that is playing: mono, 48 kHz. */
+struct Live
+{
+    Live()
+    {
+        REQUIRE (testing::prepare (processor, 1, 1, 48000.0, 480));
+        editor = openEditor (processor);
+    }
+
+    /** Plays a sound through the plugin, then lets the window catch up. */
+    void play (const juce::AudioBuffer<float>& sound)
+    {
+        testing::render (processor, sound, 1, { 480 });
+        pump();
+    }
+
+    KeyDetector::Estimate heard() { return processor.getSignalPath().getKeyEstimate(); }
+
+    template <typename ComponentType>
+    ComponentType& find (const juce::String& id) { return require<ComponentType> (*editor, id); }
+
+    /** A click on one half of the Écoute / Verrou switch. */
+    void clickLock (bool verrou)
+    {
+        auto& lock = find<ParamControl> (ParamIDs::tuneLock);
+        const auto bounds = lock.getLocalBounds().toFloat();
+        click (lock, { bounds.getWidth() * (verrou ? 0.75f : 0.25f), bounds.getCentreY() });
+    }
+
+    LaVoixProcessor processor;
+    std::unique_ptr<juce::AudioProcessorEditor> editor;
+};
+
+juce::AudioBuffer<float> firstSeconds (const juce::AudioBuffer<float>& sound, double seconds)
+{
+    return { const_cast<float* const*> (sound.getArrayOfReadPointers()), 1, 0, (int) (seconds * 48000.0) };
+}
+
+juce::AudioBuffer<float> silence (double seconds)
+{
+    juce::AudioBuffer<float> buffer (1, (int) (seconds * 48000.0));
+    buffer.clear();
+    return buffer;
+}
+
+juce::String listening (const juce::String& found)
+{
+    return utf8 ("Écoute… ") + found + utf8 ("verrouille avant d'exporter");
+}
+
+/** How many pixels of a component (or of one area of it) are drawn in
+    (nearly) this colour. */
+int pixelsOf (juce::Component& component, juce::Colour colour, juce::Rectangle<int> area = {})
+{
+    const auto image = component.createComponentSnapshot (area.isEmpty() ? component.getLocalBounds() : area, true, 1.0f);
+    int count = 0;
+
+    for (int y = 0; y < image.getHeight(); ++y)
+    {
+        for (int x = 0; x < image.getWidth(); ++x)
+        {
+            const auto pixel = image.getPixelAt (x, y);
+
+            if (std::abs (pixel.getRed() - colour.getRed()) + std::abs (pixel.getGreen() - colour.getGreen())
+                    + std::abs (pixel.getBlue() - colour.getBlue()) < 24)
+                ++count;
+        }
+    }
+
+    return count;
+}
+
+/** Counts what the plugin tells the host about its state. */
+struct HostEars final : juce::AudioProcessorListener
+{
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
+    {
+        if (details.nonParameterStateChanged)
+            ++stateChanges;
+    }
+
+    int stateChanges = 0;
+};
+} // namespace
+
+TEST_CASE ("la barre du de-esser monte avec les sifflantes puis retombe", "[editor]")
+{
+    Live live;
+    auto& panel = live.find<DeEsserPanel> ("deEsserPanel");
+    CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
+
+    // 0.5 s of "a", then an "s" still going when the window looks.
+    live.play (firstSeconds (testing::phraseWithSibilant(), 0.68));
+    CHECK (panel.getShownReductionDb() > 3.0f);
+    CHECK (panel.getShownReductionDb() <= DeEsserPanel::fullScaleDb);
+
+    // The sound stops: the bar comes back down by itself.
+    CHECK (pumpUntil ([&panel] { return panel.getShownReductionDb() <= 0.0f; }));
+}
+
+TEST_CASE ("de-esser éteint : la barre reste vide", "[editor]")
+{
+    Live live;
+    setValue (live.processor, ParamIDs::deessOn, 0.0f);
+
+    live.play (firstSeconds (testing::phraseWithSibilant(), 0.68));
+
+    CHECK (juce::exactlyEqual (live.find<DeEsserPanel> ("deEsserPanel").getShownReductionDb(), 0.0f));
+}
+
+TEST_CASE ("la barre de réduction monte d'un coup et retombe de 36 dB par seconde", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<DeEsserPanel> (*editor, "deEsserPanel");
+
+    panel.showReduction (12.0f, 0.0f);
+    CHECK (panel.getShownReductionDb() == Approx (12.0f));
+
+    panel.showReduction (0.0f, 0.25f);
+    CHECK (panel.getShownReductionDb() == Approx (3.0f));
+
+    panel.showReduction (5.0f, 0.01f); // a new sibilant: up at once
+    CHECK (panel.getShownReductionDb() == Approx (5.0f));
+
+    panel.showReduction (0.0f, -1.0f); // a clock that went backwards: no rise
+    CHECK (panel.getShownReductionDb() == Approx (5.0f));
+
+    panel.showReduction (0.0f, 10.0f);
+    CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
+
+    // Never beyond the scale, whatever comes in.
+    panel.showReduction (40.0f, 0.0f);
+    CHECK (panel.getShownReductionDb() == Approx (DeEsserPanel::fullScaleDb));
+    panel.showReduction (std::numeric_limits<float>::quiet_NaN(), 1.0f);
+    CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
+    panel.showReduction (-3.0f, 0.0f);
+    CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
+}
+
+TEST_CASE ("le clavier montre la note chantée et la note visée", "[editor]")
+{
+    Live live;
+    auto& keyboard = live.find<ScaleKeyboard> ("scaleKeyboard");
+    auto& trace = live.find<PitchTrace> ("pitchTrace");
+
+    CHECK (keyboard.getSungKey() == -1);
+    CHECK (keyboard.getTargetKey() == -1);
+    CHECK (trace.getNumPoints() == 0);
+
+    SECTION ("un La chanté 30 cents trop bas, toutes les notes permises")
+    {
+        setValue (live.processor, ParamIDs::tuneScale, chromaticScale);
+        setValue (live.processor, ParamIDs::tuneLock, 1.0f);
+
+        live.play (testing::heldNote (57.0 - 0.3, 0.6));
+
+        CHECK (keyboard.getSungKey() == 9);
+        CHECK (keyboard.getTargetKey() == 9);
+        CHECK (trace.getNumPoints() > 20);
+
+        // The voice stops: no key is shown any more.
+        live.play (silence (0.3));
+        CHECK (keyboard.getSungKey() == -1);
+        CHECK (keyboard.getTargetKey() == -1);
+    }
+
+    SECTION ("une note hors de la gamme : la touche visée n'est pas la touche chantée")
+    {
+        setValue (live.processor, ParamIDs::tuneKey, 9.0f);
+        setValue (live.processor, ParamIDs::tuneScale, minorScale);
+        setValue (live.processor, ParamIDs::tuneLock, 1.0f);
+
+        live.play (testing::heldNote (58.4, 0.6)); // a high La♯; La mineur has La and Si
+
+        CHECK (keyboard.getSungKey() == 10);
+        CHECK (keyboard.getTargetKey() == 11);
+    }
+
+    SECTION ("autotune éteint : la note chantée reste montrée, sans note visée")
+    {
+        setValue (live.processor, ParamIDs::tuneOn, 0.0f);
+
+        live.play (testing::heldNote (57.0, 0.6));
+
+        CHECK (keyboard.getSungKey() == 9);
+        CHECK (keyboard.getTargetKey() == -1);
+    }
+}
+
+TEST_CASE ("une touche du clavier pour chaque note, à toutes les octaves", "[editor]")
+{
+    ScaleKeyboard keyboard;
+
+    keyboard.setLiveNotes (56.7f, 57.0f);
+    CHECK (keyboard.getSungKey() == 9);
+    CHECK (keyboard.getTargetKey() == 9);
+
+    keyboard.setLiveNotes (59.6f, 72.0f); // a Si sung so high that it is nearer to Do
+    CHECK (keyboard.getSungKey() == 0);
+    CHECK (keyboard.getTargetKey() == 0);
+
+    keyboard.setLiveNotes (35.4f, -1.0f);
+    CHECK (keyboard.getSungKey() == 11);
+    CHECK (keyboard.getTargetKey() == -1);
+
+    keyboard.setLiveNotes (std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity());
+    CHECK (keyboard.getSungKey() == -1);
+    CHECK (keyboard.getTargetKey() == -1);
+}
+
+TEST_CASE ("les courbes gardent quatre secondes de notes", "[editor]")
+{
+    PitchTrace trace;
+    CHECK (trace.getNumPoints() == 0);
+
+    const std::vector<PitchPoint> points (150, PitchPoint { 57.0f, 57.0f });
+    trace.addPoints (points.data(), (int) points.size());
+    CHECK (trace.getNumPoints() == 150);
+
+    for (int i = 0; i < 3; ++i)
+        trace.addPoints (points.data(), (int) points.size());
+
+    CHECK (trace.getNumPoints() == 400);
+
+    trace.addPoints (points.data(), 0);
+    CHECK (trace.getNumPoints() == 400);
+
+    trace.clear();
+    CHECK (trace.getNumPoints() == 0);
+}
+
+TEST_CASE ("les courbes se dessinent : chantée en terne, corrigée en couleur", "[editor]")
+{
+    PitchTrace trace;
+    trace.setSize (340, 130);
+
+    // Nothing sung yet: no curve.
+    CHECK (pixelsOf (trace, theme::autotune) == 0);
+
+    // A note sung 40 cents flat and brought back onto La.
+    const std::vector<PitchPoint> points (200, PitchPoint { 56.6f, 57.0f });
+    trace.addPoints (points.data(), (int) points.size());
+    CHECK (pixelsOf (trace, theme::autotune) > 100);
+
+    // Notes far outside the picture, or absurd ones, are simply not drawn.
+    const std::vector<PitchPoint> wild { { 57.0f, 300.0f }, { -1.0f, -1.0f },
+                                         { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity() },
+                                         { 1.0e30f, -1.0e30f }, { 57.0f, 57.0f } };
+    trace.addPoints (wild.data(), (int) wild.size());
+    CHECK (pixelsOf (trace, theme::autotune) > 100);
+
+    trace.clear();
+    CHECK (pixelsOf (trace, theme::autotune) == 0);
+}
+
+TEST_CASE ("l'image des courbes suit la voix, et seulement la voix", "[editor]")
+{
+    PitchTrace trace;
+    trace.setSize (340, 130);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const auto newestQuarter = trace.getLocalBounds().removeFromRight ((340 - PitchTrace::namesWidth) / 4);
+
+    // Silence, then nonsense: nothing to centre the picture on yet.
+    const std::vector<PitchPoint> nothing { { -1.0f, -1.0f }, { nan, nan }, { 1.0e30f, 1.0e30f }, { 300.0f, 300.0f },
+                                            { -1.0e30f, 57.0f } };
+    trace.addPoints (nothing.data(), (int) nothing.size());
+
+    // The first note sung sits at mid-height.
+    const std::vector<PitchPoint> la (100, PitchPoint { 57.2f, 57.0f });
+    trace.addPoints (la.data(), (int) la.size());
+    CHECK (trace.getCentreNote() == Approx (57.0f));
+    CHECK (pixelsOf (trace, theme::autotune, newestQuarter) > 50);
+
+    // A little higher: the picture stays put, lines that moved with every note could not be read.
+    const std::vector<PitchPoint> si (100, PitchPoint { 59.0f, 59.0f });
+    trace.addPoints (si.data(), (int) si.size());
+    CHECK (trace.getCentreNote() == Approx (57.0f));
+
+    // Nonsense in the middle of the singing does not move it either.
+    trace.addPoints (nothing.data(), (int) nothing.size());
+    CHECK (trace.getCentreNote() == Approx (57.0f));
+
+    // An octave higher: out of the picture, which follows just enough to show it.
+    const std::vector<PitchPoint> high (100, PitchPoint { 69.0f, 69.0f });
+    trace.addPoints (high.data(), (int) high.size());
+    CHECK (trace.getCentreNote() > 63.0f);
+    CHECK (trace.getCentreNote() < 69.0f);
+    CHECK (pixelsOf (trace, theme::autotune, newestQuarter) > 50);
+
+    // And back down.
+    trace.addPoints (la.data(), (int) la.size());
+    CHECK (trace.getCentreNote() > 57.0f);
+    CHECK (trace.getCentreNote() < 63.0f);
+    CHECK (pixelsOf (trace, theme::autotune, newestQuarter) > 50);
+}
+
+TEST_CASE ("sous les courbes, une ligne par note de la gamme", "[editor]")
+{
+    PitchTrace trace;
+    trace.setSize (340, 130);
+
+    // A note right on La: La at mid-height, six semitones above and below.
+    const std::vector<PitchPoint> points (10, PitchPoint { 57.0f, -1.0f });
+    trace.addPoints (points.data(), (int) points.size());
+
+    // How many rows of the picture carry a guide line, right of the short curve's left end.
+    const auto lines = [&trace]
+    {
+        const auto image = trace.createComponentSnapshot (trace.getLocalBounds(), true, 1.0f);
+        const int x = PitchTrace::namesWidth + 20;
+        const auto empty = image.getPixelAt (x, 3);
+        int count = 0;
+        bool onLine = false;
+
+        for (int y = 3; y < image.getHeight() - 3; ++y)
+        {
+            const bool differs = image.getPixelAt (x, y) != empty;
+            count += differs && ! onLine ? 1 : 0;
+            onLine = differs;
+        }
+
+        return count;
+    };
+
+    trace.setMask (scales::allNotes);
+    const int all = lines();
+    CHECK (all >= 12);
+
+    trace.setMask (scales::maskFor (9, scales::Type::minor, 0));
+    const int minor = lines();
+    CHECK (minor >= 7);
+    CHECK (minor < all);
+
+    trace.setMask ((scales::Mask) (1 << 9)); // La alone
+    CHECK (lines() == 1);
+    CHECK (trace.getMask() == (scales::Mask) (1 << 9));
+}
+
+TEST_CASE ("les courbes ne passent pas sur le nom des notes", "[editor]")
+{
+    PitchTrace trace;
+    trace.setSize (340, 130);
+
+    // Four full seconds on one note: the curve is as long as it gets.
+    const std::vector<PitchPoint> points ((size_t) PitchTrace::maxPoints, PitchPoint { 57.0f, 57.0f });
+    trace.addPoints (points.data(), (int) points.size());
+
+    const auto names = trace.getLocalBounds().removeFromLeft (PitchTrace::namesWidth);
+    CHECK (pixelsOf (trace, theme::autotune, names) == 0);
+    CHECK (pixelsOf (trace, theme::autotune, trace.getLocalBounds().withTrimmedLeft (PitchTrace::namesWidth)) > 300);
+}
+
+TEST_CASE ("le libellé dit ce que l'écoute a trouvé", "[editor]")
+{
+    Live live;
+    auto& label = live.find<juce::Label> ("scaleLabel");
+    auto& keyboard = live.find<ScaleKeyboard> ("scaleKeyboard");
+    auto& trace = live.find<PitchTrace> ("pitchTrace");
+    const auto& tune = testing::tuneInAMinor();
+
+    // Nothing heard yet. While listening, the label is a warning.
+    CHECK (label.getText() == listening ({}));
+    CHECK (label.findColour (juce::Label::textColourId) == theme::warning);
+    CHECK (keyboard.getMask() == scales::allNotes);
+    CHECK (trace.getMask() == scales::allNotes);
+
+    // Three seconds of the tune: a first guess, shown as a question, imposed on nothing.
+    live.play (firstSeconds (tune, 3.0));
+    const auto guess = live.heard();
+    REQUIRE (guess.confidence == KeyDetector::Confidence::probable);
+    const auto guessName = scales::displayName (guess.tonic, guess.minor ? scales::Type::minor : scales::Type::major);
+    CHECK (label.getText() == listening (guessName + " ? " + utf8 ("· ")));
+    CHECK (keyboard.getMask() == scales::allNotes);
+
+    // The whole tune: the scale is known, and the keyboard shows it.
+    live.play (tune);
+    REQUIRE (live.heard().confidence == KeyDetector::Confidence::sure);
+    CHECK (label.getText() == listening (utf8 ("La mineur · ")));
+    CHECK (label.findColour (juce::Label::textColourId) == theme::warning);
+    CHECK (keyboard.getMask() == scales::maskFor (9, scales::Type::minor, 0));
+    CHECK (trace.getMask() == keyboard.getMask()); // the guide lines under the curves follow
+
+    // A click on "Verrou" keeps that scale.
+    live.clickLock (true);
+    CHECK (label.getText() == juce::String ("Gamme : La mineur"));
+    CHECK (label.findColour (juce::Label::textColourId) == theme::text); // fixed: no more warning
+    CHECK (valueOf (live.processor, ParamIDs::tuneLock) == Approx (1.0f));
+    CHECK (valueOf (live.processor, ParamIDs::tuneKey) == Approx (9.0f));
+    CHECK (valueOf (live.processor, ParamIDs::tuneScale) == Approx (minorScale));
+    CHECK (keyboard.getMask() == scales::maskFor (9, scales::Type::minor, 0));
+}
+
+TEST_CASE ("un clic sur Écoute, déjà en Écoute, repart de zéro", "[editor]")
+{
+    Live live;
+    live.play (testing::tuneInAMinor());
+    REQUIRE (live.heard().confidence == KeyDetector::Confidence::sure);
+
+    live.clickLock (false);
+
+    CHECK (valueOf (live.processor, ParamIDs::tuneLock) == Approx (0.0f));
+    CHECK (live.heard().confidence == KeyDetector::Confidence::none);
+    CHECK (live.find<juce::Label> ("scaleLabel").getText() == listening ({}));
+    CHECK (live.find<ScaleKeyboard> ("scaleKeyboard").getMask() == scales::allNotes);
+}
+
+TEST_CASE ("revenir de Verrou à Écoute ne touche pas aux réglages de gamme", "[editor]")
+{
+    Live live;
+    setValue (live.processor, ParamIDs::tuneKey, 4.0f);
+    setValue (live.processor, ParamIDs::tuneScale, 5.0f);
+    setValue (live.processor, ParamIDs::tuneLock, 1.0f);
+    pump();
+
+    live.clickLock (false);
+
+    CHECK (valueOf (live.processor, ParamIDs::tuneLock) == Approx (0.0f));
+    CHECK (valueOf (live.processor, ParamIDs::tuneKey) == Approx (4.0f));
+    CHECK (valueOf (live.processor, ParamIDs::tuneScale) == Approx (5.0f));
+}
+
+TEST_CASE ("une tonique choisie à la main n'est pas remplacée par la gamme entendue", "[editor]")
+{
+    Live live;
+    live.play (testing::tuneInAMinor());
+    REQUIRE (live.heard().confidence == KeyDetector::Confidence::sure);
+    auto& tonic = requireWidget<juce::ComboBox> (*live.editor, ParamIDs::tuneKey);
+
+    tonic.setSelectedItemIndex (2, juce::sendNotificationSync); // Ré
+    pump();
+    pump();
+
+    CHECK (valueOf (live.processor, ParamIDs::tuneKey) == Approx (2.0f));
+    CHECK (valueOf (live.processor, ParamIDs::tuneLock) == Approx (1.0f));
+}
+
+TEST_CASE ("en Écoute, une touche cliquée part de la gamme entendue", "[editor]")
+{
+    Live live;
+    live.play (testing::tuneInAMinor());
+    REQUIRE (live.heard().confidence == KeyDetector::Confidence::sure);
+    auto& keyboard = live.find<ScaleKeyboard> ("scaleKeyboard");
+
+    click (keyboard, keyboard.getKeyBounds (fa_sharp).getCentre());
+
+    const int laMineur = scales::maskFor (9, scales::Type::minor, 0);
+    CHECK (valueOf (live.processor, ParamIDs::tuneLock) == Approx (1.0f));
+    CHECK ((int) valueOf (live.processor, ParamIDs::tuneScale) == custom);
+    CHECK (live.processor.getCustomNotes() == (laMineur | (1 << fa_sharp)));
+    CHECK (keyboard.getMask() == (laMineur | (1 << fa_sharp)));
+}
+
+TEST_CASE ("le libellé de gamme tient toujours dans sa place", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& label = require<juce::Label> (*editor, "scaleLabel");
+    const auto fits = [&label] (const juce::String& text)
+    {
+        INFO ("texte : " << text);
+        CHECK (juce::GlyphArrangement::getStringWidthInt (label.getFont(), text) <= label.getWidth());
+    };
+
+    for (int key = 0; key < 12; ++key)
+    {
+        for (int type = 0; type <= (int) scales::Type::custom; ++type)
+            fits (AutotunePanel::scaleText (true, key, (scales::Type) type, {}));
+
+        for (const bool minor : { false, true })
+        {
+            for (const auto confidence : { KeyDetector::Confidence::probable, KeyDetector::Confidence::sure })
+            {
+                KeyDetector::Estimate heard;
+                heard.confidence = confidence;
+                heard.tonic = key;
+                heard.minor = minor;
+                fits (AutotunePanel::scaleText (false, 0, scales::Type::major, heard));
+            }
+        }
+    }
+}
+
+TEST_CASE ("le bandeau annonce l'étape 2", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& notice = require<juce::Label> (*editor, "stageNotice");
+
+    CHECK (juce::String (buildInfo::version()) == "0.2.0");
+    CHECK (notice.getText() == utf8 ("v0.2 · étape 2 : de-esser et autotune actifs, effets créatifs à venir"));
+    CHECK_FALSE (notice.getText().contains (utf8 ("pas encore traité")));
+
+    // Fully shown, and clear of the build code to its right.
+    CHECK (visibleWithin (*editor, notice));
+    CHECK (notice.getWidth() >= juce::GlyphArrangement::getStringWidthInt (notice.getFont(), notice.getText()));
+    CHECK (notice.getRight() <= require<juce::Label> (*editor, "buildId").getX());
+}
+
+TEST_CASE ("la fenêtre se dessine pendant que la voix passe", "[editor]")
+{
+    Live live;
+    setValue (live.processor, ParamIDs::tuneKey, 9.0f);
+    setValue (live.processor, ParamIDs::tuneScale, minorScale);
+    setValue (live.processor, ParamIDs::tuneLock, 1.0f);
+    live.play (firstSeconds (testing::phraseWithSibilant(), 0.68));
+
+    CHECK (live.editor->isOpaque());
+
+    const auto image = live.editor->createComponentSnapshot (live.editor->getLocalBounds(), true, 1.0f);
+    CHECK (image.getWidth() == live.editor->getWidth());
+    CHECK (image.getHeight() == live.editor->getHeight());
+
+    // The corrected note is on the picture.
+    CHECK (pixelsOf (live.find<PitchTrace> ("pitchTrace"), theme::autotune) > 30);
+}
+
+TEST_CASE ("modifier les notes personnalisées prévient l'hôte que le projet a changé", "[editor]")
+{
+    LaVoixProcessor processor;
+    HostEars host;
+    processor.addListener (&host);
+
+    processor.setCustomNotes (0b101010110101);
+    CHECK (host.stateChanges == 1);
+
+    // The same notes again: nothing has changed.
+    processor.setCustomNotes (0b101010110101);
+    CHECK (host.stateChanges == 1);
+
+    // A project being loaded is the host's own doing: nothing to tell it.
+    juce::MemoryBlock saved;
+    processor.getStateInformation (saved);
+    processor.setCustomNotes (0b1);
+    const int before = host.stateChanges;
+    processor.setStateInformation (saved.getData(), (int) saved.getSize());
+    CHECK (processor.getCustomNotes() == 0b101010110101);
+    CHECK (host.stateChanges == before);
+
+    processor.removeListener (&host);
 }

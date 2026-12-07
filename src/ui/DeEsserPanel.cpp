@@ -1,22 +1,41 @@
 #include "DeEsserPanel.h"
 
+#include "PluginProcessor.h"
 #include "params/ParamIDs.h"
 
-DeEsserPanel::DeEsserPanel (juce::AudioProcessorValueTreeState& stateToUse)
-    : ModulePanel (stateToUse, deEsserModule(), theme::deEsser),
-      amount (stateToUse, ParamIDs::deessAmount, theme::deEsser),
-      softness (stateToUse, ParamIDs::deessSoft, theme::deEsser),
-      listen (stateToUse, ParamIDs::deessListen, theme::deEsser, SwitchControl::LabelPlacement::right)
+#include <cmath>
+
+DeEsserPanel::DeEsserPanel (LaVoixProcessor& ownerToUse)
+    : ModulePanel (ownerToUse.getState(), deEsserModule(), theme::deEsser),
+      owner (ownerToUse),
+      amount (ownerToUse.getState(), ParamIDs::deessAmount, theme::deEsser),
+      softness (ownerToUse.getState(), ParamIDs::deessSoft, theme::deEsser),
+      listen (ownerToUse.getState(), ParamIDs::deessListen, theme::deEsser, SwitchControl::LabelPlacement::right)
 {
+    setComponentID ("deEsserPanel");
+
     addContent (amount);
     addContent (softness);
     addContent (reduction);
     addContent (listen);
 }
 
-void DeEsserPanel::paint (juce::Graphics& g)
+void DeEsserPanel::tick (float secondsElapsed)
 {
-    ModulePanel::paint (g);
+    showReduction (owner.getSignalPath().readDeEsserReductionDb(), secondsElapsed);
+}
+
+void DeEsserPanel::showReduction (float reductionDb, float secondsElapsed)
+{
+    const float fallen = reduction.shownDb - fallDbPerSecond * juce::jmax (0.0f, secondsElapsed);
+    const float asked = std::isfinite (reductionDb) ? reductionDb : 0.0f;
+    const float shown = juce::jlimit (0.0f, fullScaleDb, juce::jmax (asked, fallen));
+
+    if (! juce::exactlyEqual (shown, reduction.shownDb))
+    {
+        reduction.shownDb = shown;
+        reduction.repaint();
+    }
 }
 
 void DeEsserPanel::layoutContent (juce::Rectangle<int> area)
@@ -41,6 +60,16 @@ void DeEsserPanel::ReductionDisplay::paint (juce::Graphics& g)
     bounds.removeFromTop (4);
     const auto well = bounds.removeFromTop (12).toFloat();
     theme::drawWell (g, well);
+
+    // The bar grows from the right: the more it reaches left, the more is removed.
+    if (shownDb > 0.0f)
+    {
+        const auto inside = well.reduced (2.0f);
+        const float width = juce::jmax (2.0f, inside.getWidth() * shownDb / DeEsserPanel::fullScaleDb);
+
+        g.setColour (theme::deEsser);
+        g.fillRoundedRectangle (inside.withLeft (inside.getRight() - width), 2.0f);
+    }
 
     // Scale marks: 0, -6, -12, -18 dB of reduction, from right to left.
     g.setFont (theme::font (9.5f));

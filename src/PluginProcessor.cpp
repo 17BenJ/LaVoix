@@ -245,13 +245,17 @@ void LaVoixProcessor::timerCallback()
     lockSeen.store (locked);
 }
 
-void LaVoixProcessor::setCustomNotes (int mask) noexcept
+void LaVoixProcessor::setCustomNotes (int mask)
 {
     mask &= allNotes;
 
     // A scale with no note in it would leave the autotune nowhere to go.
-    if (mask != 0)
-        customNotes.store (mask);
+    if (mask == 0 || customNotes.exchange (mask) == mask)
+        return;
+
+    // These notes are saved with the project but are not a parameter: the
+    // host has to be told that the project has changed.
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
 void LaVoixProcessor::setSelectedEffect (int index) noexcept

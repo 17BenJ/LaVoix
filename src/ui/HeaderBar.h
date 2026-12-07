@@ -19,9 +19,7 @@ public:
 private:
     juce::Rectangle<int> getNoticeBounds() const;
 
-    const juce::String notice;
-    const int noticeWidth;
-    juce::Label buildLabel;
+    juce::Label notice, buildLabel;
     Knob inputGain, outputGain;
     MeterBar inputMeter, outputMeter;
 };
