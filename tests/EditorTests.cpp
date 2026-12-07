@@ -582,3 +582,78 @@ TEST_CASE ("les vumètres montent avec le son puis retombent", "[editor]")
     pump (500);
     CHECK (input.getLevelDb() < held - 6.0f);
 }
+
+namespace
+{
+/** UTF-8 bytes read as if each were one character leave a recognisable
+    trace: "É" turns into "Ã" followed by a control character, "…" into
+    "â" followed by two more. None of those belongs in the window's texts. */
+bool looksMisdecoded (const juce::String& text)
+{
+    for (auto pointer = text.getCharPointer(); ! pointer.isEmpty();)
+    {
+        const auto character = pointer.getAndAdvance();
+
+        if (character == 0x00C2 || character == 0x00C3)
+            return true;
+
+        if (character >= 0x0080 && character <= 0x009F)
+            return true;
+    }
+
+    return false;
+}
+
+void collectTexts (juce::Component& node, juce::StringArray& texts)
+{
+    texts.add (node.getTitle());
+    texts.add (node.getDescription());
+    texts.add (node.getHelpText());
+
+    if (auto* tooltip = dynamic_cast<juce::TooltipClient*> (&node))
+        texts.add (tooltip->getTooltip());
+
+    if (auto* label = dynamic_cast<juce::Label*> (&node))
+        texts.add (label->getText());
+
+    if (auto* button = dynamic_cast<juce::Button*> (&node))
+        texts.add (button->getButtonText());
+
+    if (auto* combo = dynamic_cast<juce::ComboBox*> (&node))
+        for (int i = 0; i < combo->getNumItems(); ++i)
+            texts.add (combo->getItemText (i));
+
+    for (auto* child : node.getChildren())
+        collectTexts (*child, texts);
+}
+} // namespace
+
+TEST_CASE ("le bouton Écoute / Verrou porte un nom lisible", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+
+    CHECK (require<ParamControl> (*editor, ParamIDs::tuneLock).getTitle() == utf8 ("Écoute ou Verrou"));
+}
+
+TEST_CASE ("aucun texte de la fenêtre n'est mal décodé", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+
+    for (int effect = 0; effect < numEffects; ++effect)
+    {
+        processor.setSelectedEffect (effect);
+        pump();
+
+        juce::StringArray texts;
+        collectTexts (*editor, texts);
+        REQUIRE (texts.size() > 60);
+
+        for (const auto& text : texts)
+        {
+            INFO ("effet " << effect << ", texte : " << text);
+            CHECK_FALSE (looksMisdecoded (text));
+        }
+    }
+}

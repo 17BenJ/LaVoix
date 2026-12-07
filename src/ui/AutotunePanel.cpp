@@ -16,7 +16,7 @@ public:
         : ParamControl (state, ParamIDs::tuneLock),
           attachment (parameter, [this] (float) { repaint(); })
     {
-        setTitle ("Écoute ou Verrou");
+        setTitle (theme::utf8 ("Écoute ou Verrou"));
         attachment.sendInitialUpdate();
     }
 
