@@ -19,3 +19,6 @@ target_include_directories(lavoix_tests PRIVATE
     $<TARGET_PROPERTY:LaVoix,INCLUDE_DIRECTORIES>)
 target_compile_definitions(lavoix_tests PRIVATE
     $<TARGET_PROPERTY:LaVoix,COMPILE_DEFINITIONS>)
+
+# Lets `ctest` find the suite, whatever folder the compiler puts it in.
+add_test(NAME lavoix_tests COMMAND lavoix_tests)

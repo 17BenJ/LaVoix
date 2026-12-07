@@ -1,0 +1,234 @@
+# Builds LaVoix for macOS and Windows on every push, checks it, and publishes
+# the result as the "dernier-build" pre-release.
+name: Fabrication
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+concurrency:
+  group: fabrication-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PLUGINVAL_URL: https://github.com/Tracktion/pluginval/releases/download/v1.0.4
+  PLUGINVAL_OPTIONS: --strictness-level 10 --validate-in-process
+  VST3: build/LaVoix_artefacts/Release/VST3/LaVoix.vst3
+  AU: build/LaVoix_artefacts/Release/AU/LaVoix.component
+
+jobs:
+  linux:
+    name: Linux · tests et aperçu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Paquets système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build xvfb xauth unzip fonts-dejavu-core \
+            libasound2-dev libjack-jackd2-dev libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev \
+            libxrandr-dev libxrender-dev libxi-dev
+
+      - name: Cache des dépendances
+        uses: actions/cache@v6
+        with:
+          path: build/_deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'tests/CMakeLists.txt') }}
+
+      - name: Configuration
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compilation
+        run: cmake --build build --target lavoix_tests lavoix_snapshot LaVoix_VST3
+
+      - name: Tests
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
+
+      - name: Validation du VST3 (pluginval)
+        run: |
+          curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Linux.zip"
+          unzip -q pluginval.zip -d pluginval
+          xvfb-run -a pluginval/pluginval $PLUGINVAL_OPTIONS --validate "$VST3"
+
+      # A debug build reports misuse of the framework and memory leaks that
+      # the optimised build keeps silent about.
+      - name: Tests en mode débogage (assertions et fuites mémoire)
+        run: |
+          cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DFETCHCONTENT_SOURCE_DIR_JUCE="$PWD/build/_deps/juce-src" \
+            -DFETCHCONTENT_SOURCE_DIR_CATCH2="$PWD/build/_deps/catch2-src"
+          cmake --build build-debug --target lavoix_tests
+          xvfb-run -a build-debug/tests/lavoix_tests 2>&1 | tee debug.log
+          if grep -q -E "JUCE Assertion|Leaked objects" debug.log; then
+            echo "::error::Assertion JUCE ou fuite mémoire détectée en mode débogage"
+            exit 1
+          fi
+
+      - name: Aperçu de l'interface
+        run: xvfb-run -a build/lavoix_snapshot apercu.png 8 demo
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apercu
+          path: apercu.png
+          if-no-files-found: error
+
+  macos:
+    name: macOS · VST3 et Audio Unit
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Outils
+        run: command -v ninja >/dev/null || brew install ninja
+
+      - name: Cache des dépendances
+        uses: actions/cache@v6
+        with:
+          path: build/_deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'tests/CMakeLists.txt') }}
+
+      # Universal: Apple Silicon and Intel in the same files.
+      - name: Configuration
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+
+      - name: Compilation
+        run: cmake --build build --target lavoix_tests LaVoix_VST3 LaVoix_AU
+
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Signature ad hoc et contrôle des architectures
+        run: |
+          for bundle in "$VST3" "$AU"; do
+            codesign --force --deep -s - "$bundle"
+            codesign --verify --deep --strict --verbose=2 "$bundle"
+            lipo "$bundle/Contents/MacOS/LaVoix" -verify_arch arm64 x86_64
+            lipo -archs "$bundle/Contents/MacOS/LaVoix"
+          done
+
+      - name: Validation du VST3 (pluginval)
+        run: |
+          curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_macOS.zip"
+          unzip -q pluginval.zip -d pluginval
+          pluginval/pluginval.app/Contents/MacOS/pluginval $PLUGINVAL_OPTIONS --validate "$VST3"
+
+      - name: Validation de l'Audio Unit (auval et pluginval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          rm -rf ~/Library/Audio/Plug-Ins/Components/LaVoix.component
+          cp -R "$AU" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx Lvx1 Lvox
+          pluginval/pluginval.app/Contents/MacOS/pluginval $PLUGINVAL_OPTIONS \
+            --validate ~/Library/Audio/Plug-Ins/Components/LaVoix.component
+
+      - name: Archive
+        run: |
+          mkdir -p dist/LaVoix-macOS
+          cp -R "$VST3" "$AU" dist/LaVoix-macOS/
+          cp packaging/INSTALLATION.txt dist/LaVoix-macOS/
+          cd dist
+          ditto -c -k --keepParent LaVoix-macOS LaVoix-macOS.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/LaVoix-macOS.zip
+          if-no-files-found: error
+
+  windows:
+    name: Windows · VST3
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache des dépendances
+        uses: actions/cache@v6
+        with:
+          path: build/_deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'tests/CMakeLists.txt') }}
+
+      - name: Configuration
+        run: cmake -S . -B build -A x64
+
+      - name: Compilation
+        run: cmake --build build --config Release --parallel --target lavoix_tests LaVoix_VST3
+
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Validation du VST3 (pluginval)
+        run: |
+          curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Windows.zip"
+          unzip -q pluginval.zip -d pluginval
+          pluginval/pluginval.exe $PLUGINVAL_OPTIONS --validate "$VST3"
+
+      - name: Archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/LaVoix-Windows | Out-Null
+          Copy-Item -Recurse $env:VST3 dist/LaVoix-Windows/
+          Copy-Item packaging/INSTALLATION.txt dist/LaVoix-Windows/
+          Compress-Archive -Path dist/LaVoix-Windows -DestinationPath dist/LaVoix-Windows.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/LaVoix-Windows.zip
+          if-no-files-found: error
+
+  publier:
+    name: Publication
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: paquets
+          merge-multiple: true
+
+      # One rolling pre-release: the previous one is replaced each time.
+      - name: Publication « dernier-build »
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCHE: ${{ github.ref_name }}
+        run: |
+          ls -l paquets
+          {
+            echo "Fabrication automatique de LaVoix — étape 1 sur 5 : l'interface est complète, le son n'est pas encore traité."
+            echo
+            echo "- Branche : $BRANCHE"
+            echo "- Commit : $GITHUB_SHA"
+            echo
+            echo "**Installer** : télécharge LaVoix-macOS.zip ou LaVoix-Windows.zip ci-dessous, décompresse-le, puis suis le fichier INSTALLATION.txt qu'il contient (les mêmes explications sont dans le [README](https://github.com/$GH_REPO#installation))."
+            echo
+            echo "![Aperçu de la fenêtre](https://github.com/$GH_REPO/releases/download/dernier-build/apercu.png)"
+          } > notes.md
+          gh release delete dernier-build --cleanup-tag --yes || true
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/dernier-build" --silent || true
+          sleep 5
+          gh release create dernier-build \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "LaVoix — dernière fabrication" \
+            --notes-file notes.md \
+            paquets/LaVoix-macOS.zip paquets/LaVoix-Windows.zip paquets/apercu.png

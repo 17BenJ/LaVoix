@@ -1,0 +1,91 @@
+﻿LaVoix — installation
+=====================
+
+Où on en est : étape 1 sur 5. La fenêtre du plugin est complète, mais le son
+n'est pas encore traité : la voix ressort telle qu'elle est entrée (seuls les
+gains d'entrée et de sortie agissent). Cette version sert à vérifier que
+LaVoix s'installe et s'ouvre bien dans Ableton Live.
+
+
+macOS
+-----
+
+1. Décompresse l'archive téléchargée (double-clic). Tu dois avoir un dossier
+   « LaVoix-macOS » dans Téléchargements. S'il en existe déjà un plus ancien,
+   supprime-le d'abord pour que le nouveau porte bien ce nom.
+
+2. Ferme Ableton Live.
+
+3. Ouvre l'application Terminal (Cmd + Espace, tape « Terminal », Entrée).
+
+4. Copie la ligne ci-dessous en entier, colle-la dans le Terminal et appuie
+   sur Entrée :
+
+cd ~/Downloads/LaVoix-macOS && mkdir -p ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins/Components && rm -rf ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component && cp -R LaVoix.vst3 ~/Library/Audio/Plug-Ins/VST3/ && cp -R LaVoix.component ~/Library/Audio/Plug-Ins/Components/ && { xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component; killall -9 AudioComponentRegistrar 2>/dev/null; echo "LaVoix est installé"; }
+
+5. Le Terminal répond « LaVoix est installé ». Tu peux le fermer.
+
+Pourquoi passer par le Terminal ? LaVoix n'est pas enregistré auprès d'Apple
+(il faudrait un compte développeur payant). Sans cette ligne, macOS bloquerait
+le plugin à l'ouverture. Elle fait trois choses : elle retire l'ancienne
+version s'il y en a une, elle copie les deux fichiers du plugin au bon
+endroit, et elle lève le blocage de macOS — pour LaVoix uniquement.
+
+
+Windows
+-------
+
+1. Clic droit sur l'archive téléchargée, puis « Extraire tout ».
+
+2. Ferme Ableton Live.
+
+3. Copie le dossier « LaVoix.vst3 » (le dossier entier, pas son contenu) dans :
+
+   C:\Program Files\Common Files\VST3
+
+   Windows demande une autorisation d'administrateur : accepte. Si une
+   ancienne version s'y trouve déjà, remplace-la. Si le dossier « VST3 »
+   n'existe pas encore, crée-le.
+
+
+Dans Ableton Live
+-----------------
+
+1. Ouvre les Préférences (« Réglages » dans Live 12), onglet Plug-Ins.
+
+2. Active les dossiers système VST3. Sur Mac, active aussi les Audio Units.
+
+3. Clique sur « Rescanner ».
+
+4. Dans le navigateur de Live, LaVoix apparaît sous Plug-Ins. Glisse-le sur
+   une piste audio où se trouve une voix.
+
+Ce qu'il faut voir à cette étape : la fenêtre s'ouvre, tous les réglages
+s'affichent nettement, les deux vumètres en haut à droite bougent quand la
+piste joue, et la fenêtre s'agrandit en tirant son coin inférieur droit.
+
+
+Mettre à jour
+-------------
+
+Télécharge la nouvelle archive et refais exactement la même manipulation :
+la nouvelle version remplace l'ancienne. Tes projets Ableton gardent leurs
+réglages.
+
+
+Pendant l'enregistrement
+------------------------
+
+LaVoix est fait pour travailler une voix déjà enregistrée. Pour une prise,
+écoute-toi sans le plugin (désactive-le le temps d'enregistrer) : à partir de
+l'étape 2, il ajoutera un léger retard, sans conséquence au mixage — Ableton
+le compense tout seul — mais gênant dans le casque pendant qu'on chante.
+
+
+Désinstaller
+------------
+
+Mac : supprime « LaVoix.vst3 » dans ~/Library/Audio/Plug-Ins/VST3 et
+« LaVoix.component » dans ~/Library/Audio/Plug-Ins/Components (dans le Finder :
+menu Aller → Aller au dossier…, puis colle le chemin).
+Windows : supprime « LaVoix.vst3 » dans C:\Program Files\Common Files\VST3.

@@ -87,6 +87,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 
 if(LAVOIX_BUILD_TESTS)
+    enable_testing()
     add_subdirectory(tests)
 
     # Renders the plugin window to a PNG from the command line.
