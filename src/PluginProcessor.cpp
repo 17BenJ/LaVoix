@@ -63,7 +63,14 @@ void LaVoixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
             buffer.copyFrom (ch, 0, buffer, 0, 0, numSamples);
 
     applyGain (buffer, outputChannels, inGain, *inGainDb);
+
+    for (int ch = 0; ch < outputChannels; ++ch)
+        inputMeter.push (buffer.getReadPointer (ch), numSamples);
+
     applyGain (buffer, outputChannels, outGain, *outGainDb);
+
+    for (int ch = 0; ch < outputChannels; ++ch)
+        outputMeter.push (buffer.getReadPointer (ch), numSamples);
 }
 
 void LaVoixProcessor::applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain,

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "dsp/LevelMeter.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 /** The LaVoix audio processor: owns the signal path and everything a host
@@ -47,6 +49,11 @@ public:
     int getCustomNotes() const noexcept { return customNotes.load(); }
     void setCustomNotes (int mask) noexcept;
 
+    /** Peak levels for the window: input after the input gain, output after
+        the output gain, across all channels. */
+    LevelMeter& getInputMeter() noexcept { return inputMeter; }
+    LevelMeter& getOutputMeter() noexcept { return outputMeter; }
+
 private:
     static constexpr int allNotes = 0xFFF;
     static constexpr int stateVersion = 1;
@@ -63,6 +70,7 @@ private:
     std::atomic<float>* inGainDb = nullptr;
     std::atomic<float>* outGainDb = nullptr;
     SmoothedGain inGain, outGain;
+    LevelMeter inputMeter, outputMeter;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LaVoixProcessor)
 };
