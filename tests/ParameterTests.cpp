@@ -222,6 +222,66 @@ TEST_CASE ("valeurs affichées avec leur unité", "[params]")
     CHECK (decay->convertFrom0to1 (decay->getValueForText ("4.5 s")) == Approx (4.5f).margin (0.01));
 }
 
+TEST_CASE ("valeurs à virgule : une décimale au plus, aucune pour les pourcentages", "[params]")
+{
+    LaVoixProcessor processor;
+
+    const auto textAt = [&processor] (const char* id, float plainValue)
+    {
+        setValue (processor, id, plainValue);
+        auto* parameter = processor.getState().getParameter (id);
+        return parameter->getText (parameter->getValue(), 64);
+    };
+
+    SECTION ("pourcentages : nombres entiers")
+    {
+        CHECK (textAt (ParamIDs::tuneSpeed, 37.4823f) == juce::String ("37"));
+        CHECK (textAt (ParamIDs::tuneSpeed, 99.7f) == juce::String ("100"));
+        CHECK (textAt (ParamIDs::dlyFb, 12.3f) == juce::String ("12"));
+        CHECK (textAt (ParamIDs::satTone, -12.6f) == juce::String ("-13"));
+        CHECK (textAt (ParamIDs::satTone, 0.0000152588f) == juce::String ("0"));
+        CHECK (textAt (ParamIDs::satTone, -0.4f) == juce::String ("0"));
+    }
+
+    SECTION ("décibels, secondes, cents, demi-tons : une décimale")
+    {
+        CHECK (textAt (ParamIDs::inGain, 3.14159f) == juce::String ("3,1"));
+        CHECK (textAt (ParamIDs::inGain, -0.04f) == juce::String ("0"));
+        CHECK (textAt (ParamIDs::rvbDecay, 2.4567f) == juce::String ("2,5"));
+        CHECK (textAt (ParamIDs::dblDetune, 9.96f) == juce::String ("10"));
+        CHECK (textAt (ParamIDs::fmtShift, -2.32f) == juce::String ("-2,3"));
+        CHECK (textAt (ParamIDs::fmtShift, 7.04f) == juce::String ("7"));
+    }
+
+    SECTION ("hertz : deux décimales en dessous de 1 Hz, une au-dessus")
+    {
+        CHECK (textAt (ParamIDs::modRate, 0.123f) == juce::String ("0,12"));
+        CHECK (textAt (ParamIDs::modRate, 0.05f) == juce::String ("0,05"));
+        CHECK (textAt (ParamIDs::modRate, 0.8f) == juce::String ("0,8"));
+        CHECK (textAt (ParamIDs::modRate, 5.56f) == juce::String ("5,6"));
+    }
+
+    SECTION ("aucun réglage n'affiche plus de deux décimales, où que soit le curseur")
+    {
+        for (const char* id : ParamIDs::all)
+        {
+            auto* parameter = processor.getState().getParameter (id);
+
+            if (dynamic_cast<juce::AudioParameterFloat*> (parameter) == nullptr)
+                continue; // switches and lists show words, not numbers
+
+            for (float position : { 0.0f, 0.1234567f, 0.3333333f, 0.5f, 0.7071068f, 0.9876543f, 1.0f })
+            {
+                const auto text = parameter->getText (position, 64);
+                INFO ("paramètre " << id << ", position " << position << ", texte : " << text);
+                CHECK_FALSE (text.containsChar ('e'));
+                CHECK_FALSE (text.containsChar ('.'));
+                CHECK (text.fromFirstOccurrenceOf (",", false, false).length() <= 2);
+            }
+        }
+    }
+}
+
 TEST_CASE ("libellés courts de l'interface", "[params]")
 {
     CHECK (parameterLabel (ParamIDs::deessAmount) == juce::String::fromUTF8 ("Quantité"));

@@ -213,12 +213,12 @@ juce::String unitLabel (Unit unit)
 /** French-style number: at most the given decimals, no trailing zeros, comma. */
 juce::String formatNumber (float value, Unit unit)
 {
-    int decimals = 1;
-
+    // Percentages are whole numbers. (juce::String (value, 0) would not do:
+    // zero decimals means "default formatting" there, not "no decimals".)
     if (unit == Unit::percent)
-        decimals = 0;
-    else if (unit == Unit::hertz && std::abs (value) < 1.0f)
-        decimals = 2;
+        return juce::String (juce::roundToInt (value));
+
+    const int decimals = (unit == Unit::hertz && std::abs (value) < 1.0f) ? 2 : 1;
 
     auto text = juce::String (value, decimals);
 
