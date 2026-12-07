@@ -8,6 +8,7 @@ add_executable(lavoix_tests
     TestMain.cpp
     DeEsserTests.cpp
     EditorTests.cpp
+    KeyDetectorTests.cpp
     LevelMeterTests.cpp
     ParameterTests.cpp
     PitchDetectorTests.cpp

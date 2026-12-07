@@ -49,6 +49,7 @@ target_sources(LaVoix PRIVATE
     src/dsp/DeEsser.cpp
     src/dsp/PitchDetector.cpp
     src/dsp/VoiceAnalyzer.cpp
+    src/music/KeyDetector.cpp
     src/music/Scales.cpp
     src/params/ParameterLayout.cpp
     src/ui/AutotunePanel.cpp
