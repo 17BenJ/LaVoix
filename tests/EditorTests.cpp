@@ -1124,9 +1124,11 @@ TEST_CASE ("la barre du de-esser monte avec les sifflantes puis retombe", "[edit
     auto& panel = live.find<DeEsserPanel> ("deEsserPanel");
     CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
 
-    // 0.5 s of "a", then an "s" still going when the window looks.
-    live.play (firstSeconds (testing::phraseWithSibilant(), 0.68));
-    CHECK (panel.getShownReductionDb() > 3.0f);
+    // 0.5 s of "a", then an "s" still going when the sound stops. The bar is
+    // caught as it comes up: it starts back down at once, and how far it has
+    // gone a moment later depends on the machine.
+    testing::render (live.processor, firstSeconds (testing::phraseWithSibilant(), 0.68), 1, { 480 });
+    CHECK (pumpUntil ([&panel] { return panel.getShownReductionDb() > 3.0f; }));
     CHECK (panel.getShownReductionDb() <= DeEsserPanel::fullScaleDb);
 
     // The sound stops: the bar comes back down by itself.
