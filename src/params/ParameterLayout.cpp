@@ -1,5 +1,6 @@
 #include "ParameterLayout.h"
 #include "ParamIDs.h"
+#include "music/Scales.h"
 
 #include <vector>
 
@@ -18,7 +19,7 @@ struct Spec
     float minimum = 0.0f, maximum = 1.0f, defaultValue = 0.0f;
     Unit unit = Unit::none;
     float skewCentre = 0.0f;           // > 0: value at the middle of the knob
-    std::vector<const char*> choices;  // for Kind::choice
+    juce::StringArray choices;         // for Kind::choice
     const char* offText = nullptr;     // for Kind::toggle, optional custom wording
     const char* onText = nullptr;
 };
@@ -58,8 +59,43 @@ Spec percent (const char* id, const char* hostName, const char* label, float def
     return number (id, hostName, label, 0.0f, 100.0f, defaultValue, Unit::percent);
 }
 
+juce::String utf8 (const char* text)
+{
+    return juce::String::fromUTF8 (text);
+}
+
+juce::StringArray list (std::initializer_list<const char*> items)
+{
+    juce::StringArray result;
+
+    for (const char* item : items)
+        result.add (utf8 (item));
+
+    return result;
+}
+
+juce::StringArray noteNames()
+{
+    juce::StringArray result;
+
+    for (int note = 0; note < 12; ++note)
+        result.add (scales::noteName (note));
+
+    return result;
+}
+
+juce::StringArray scaleNames()
+{
+    juce::StringArray result;
+
+    for (int type = 0; type < scales::numTypes; ++type)
+        result.add (scales::typeName ((scales::Type) type));
+
+    return result;
+}
+
 Spec choice (const char* id, const char* hostName, const char* label,
-             std::vector<const char*> choices, int defaultIndex)
+             juce::StringArray choices, int defaultIndex)
 {
     Spec spec;
     spec.id = id;
@@ -75,10 +111,8 @@ const std::vector<Spec>& specs()
 {
     using namespace ParamIDs;
 
-    static const std::vector<const char*> intervals {
-        "Octave ↓", "Sixte ↓", "Quinte ↓", "Quarte ↓", "Tierce ↓",
-        "Tierce ↑", "Quarte ↑", "Quinte ↑", "Sixte ↑", "Octave ↑"
-    };
+    static const auto intervals = list ({ "Octave ↓", "Sixte ↓", "Quinte ↓", "Quarte ↓", "Tierce ↓",
+                                          "Tierce ↑", "Quarte ↑", "Quinte ↑", "Sixte ↑", "Octave ↑" });
 
     static const std::vector<Spec> table {
         number (inGain, "Gain entrée", "Entrée", -24.0f, 24.0f, 0.0f, Unit::decibels),
@@ -93,12 +127,8 @@ const std::vector<Spec>& specs()
         percent (tuneSpeed, "Autotune Vitesse", "Vitesse", 50.0f),
         percent (tuneHuman, "Autotune Humaniser", "Humaniser", 50.0f),
         percent (tuneAmount, "Autotune Quantité", "Quantité", 100.0f),
-        choice (tuneKey, "Autotune Tonique", "Tonique",
-                { "Do", "Do♯", "Ré", "Mi♭", "Mi", "Fa", "Fa♯", "Sol", "La♭", "La", "Si♭", "Si" }, 0),
-        choice (tuneScale, "Autotune Gamme", "Gamme",
-                { "Majeure", "Mineure", "Mineure harmonique", "Pentatonique majeure",
-                  "Pentatonique mineure", "Blues", "Dorien", "Mixolydien", "Chromatique",
-                  "Personnalisée" }, 0),
+        choice (tuneKey, "Autotune Tonique", "Tonique", noteNames(), 0),
+        choice (tuneScale, "Autotune Gamme", "Gamme", scaleNames(), 0),
         toggle (tuneLock, "Autotune Verrou", "Verrou", false, "Écoute", "Verrou"),
 
         toggle (harmOn, "Harmonies", "Harmonies", false),
@@ -119,7 +149,7 @@ const std::vector<Spec>& specs()
         number (fmtShift, "Formant Décalage", "Formant", -12.0f, 12.0f, 0.0f, Unit::semitones),
 
         toggle (satOn, "Saturation", "Saturation", false),
-        choice (satType, "Saturation Type", "Type", { "Bande", "Lampe", "Fuzz" }, 0),
+        choice (satType, "Saturation Type", "Type", list ({ "Bande", "Lampe", "Fuzz" }), 0),
         percent (satDrive, "Saturation Drive", "Drive", 30.0f),
         number (satTone, "Saturation Ton", "Ton", -100.0f, 100.0f, 0.0f, Unit::percent),
         percent (satMix, "Saturation Mix", "Mix", 100.0f),
@@ -130,24 +160,24 @@ const std::vector<Spec>& specs()
         percent (lofiMix, "Lo-fi Mix", "Mix", 100.0f),
 
         toggle (modOn, "Modulation", "Modulation", false),
-        choice (modType, "Modulation Type", "Type", { "Chorus", "Flanger", "Phaser" }, 0),
+        choice (modType, "Modulation Type", "Type", list ({ "Chorus", "Flanger", "Phaser" }), 0),
         number (modRate, "Modulation Vitesse", "Vitesse", 0.05f, 10.0f, 0.8f, Unit::hertz, 1.0f),
         percent (modDepth, "Modulation Profondeur", "Profondeur", 50.0f),
         percent (modMix, "Modulation Mix", "Mix", 50.0f),
 
         toggle (stutOn, "Stutter", "Stutter", false),
-        choice (stutMode, "Stutter Mode", "Mode", { "Répétition", "Tape-stop", "Hachage" }, 0),
+        choice (stutMode, "Stutter Mode", "Mode", list ({ "Répétition", "Tape-stop", "Hachage" }), 0),
         choice (stutDiv, "Stutter Division", "Division",
-                { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/64" }, 3),
+                list ({ "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/64" }), 3),
         toggle (stutTrig, "Stutter Déclencher", "Déclencher", false),
 
         toggle (revOn, "Reverse", "Reverse", false),
-        choice (revLen, "Reverse Durée", "Durée", { "1/4", "1/2", "1 mesure" }, 1),
+        choice (revLen, "Reverse Durée", "Durée", list ({ "1/4", "1/2", "1 mesure" }), 1),
         percent (revMix, "Reverse Mix", "Mix", 50.0f),
 
         toggle (dlyOn, "Delay", "Delay", false),
         choice (dlyDiv, "Delay Division", "Division",
-                { "1/2", "1/4 pointée", "1/4", "1/8 pointée", "1/4T", "1/8", "1/8T", "1/16" }, 2),
+                list ({ "1/2", "1/4 pointée", "1/4", "1/8 pointée", "1/4T", "1/8", "1/8T", "1/16" }), 2),
         number (dlyFb, "Delay Feedback", "Feedback", 0.0f, 95.0f, 40.0f, Unit::percent),
         percent (dlyFilter, "Delay Filtre", "Filtre", 50.0f),
         toggle (dlyPing, "Delay Ping-pong", "Ping-pong", true),
@@ -162,11 +192,6 @@ const std::vector<Spec>& specs()
     };
 
     return table;
-}
-
-juce::String utf8 (const char* text)
-{
-    return juce::String::fromUTF8 (text);
 }
 
 juce::String unitLabel (Unit unit)
@@ -250,12 +275,7 @@ std::unique_ptr<juce::RangedAudioParameter> makeParameter (const Spec& spec)
 
         case Kind::choice:
         {
-            juce::StringArray choices;
-
-            for (const char* item : spec.choices)
-                choices.add (utf8 (item));
-
-            return std::make_unique<juce::AudioParameterChoice> (id, name, choices, (int) spec.defaultValue);
+            return std::make_unique<juce::AudioParameterChoice> (id, name, spec.choices, (int) spec.defaultValue);
         }
     }
 

@@ -44,6 +44,7 @@ juce_add_plugin(LaVoix
 target_sources(LaVoix PRIVATE
     src/PluginEditor.cpp
     src/PluginProcessor.cpp
+    src/music/Scales.cpp
     src/params/ParameterLayout.cpp)
 
 target_include_directories(LaVoix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
