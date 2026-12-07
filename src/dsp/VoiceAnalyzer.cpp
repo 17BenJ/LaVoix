@@ -61,14 +61,19 @@ void VoiceAnalyzer::prepare (double rate)
 
     const double slowRate = decimator.getOutputRate();
     rumbleFilter.setHighPass (slowRate, rumbleHz, 0.7071);
-    decimated.assign ((size_t) decimatedSize, 0.0f);
 
     detector.prepare (slowRate);
     windowSize = detector.getWindowSize();
-    jassert (windowSize < decimatedSize);
+    jassert (windowSize < visibleDecimated);
     window.assign ((size_t) windowSize, 0.0f);
+    silentFrame = describe (window.data(), 0.0f);
     frameHop = juce::jmax (1, (int) std::lround (slowRate / framesPerSecond));
     frameInterval = frameHop * decimation;
+
+    // Room for what can be asked for now, and for the same maxViewFrames ago.
+    const int memory = juce::nextPowerOfTwo (visibleDecimated + maxViewFrames * frameHop);
+    decimated.assign ((size_t) memory, 0.0f);
+    decimatedMask = memory - 1;
 
     // Sibilants need room above 4.5 kHz; a very low sample rate has none.
     sibilanceAvailable = rate * 0.45 > hissHz;
@@ -90,6 +95,8 @@ void VoiceAnalyzer::prepare (double rate)
 
 void VoiceAnalyzer::reset() noexcept
 {
+    sampleCount = 0;
+
     decimator.reset();
     rumbleFilter.reset();
     std::fill (decimated.begin(), decimated.end(), 0.0f);
@@ -111,6 +118,7 @@ void VoiceAnalyzer::reset() noexcept
 
 void VoiceAnalyzer::push (float sample) noexcept
 {
+    ++sampleCount;
     followSibilance (sample);
 
     float slow = 0.0f;
@@ -118,7 +126,7 @@ void VoiceAnalyzer::push (float sample) noexcept
     if (! decimator.push (sample, slow))
         return;
 
-    decimated[(size_t) (decimatedCount & (decimatedSize - 1))] = rumbleFilter.process (slow);
+    decimated[(size_t) (decimatedCount & decimatedMask)] = rumbleFilter.process (slow);
     ++decimatedCount;
 
     if (--untilNextFrame == 0)
@@ -132,19 +140,28 @@ void VoiceAnalyzer::analyseFrame() noexcept
 {
     // The newest windowSize reduced-rate samples, oldest first.
     const std::int64_t first = decimatedCount - windowSize;
-    double energy = 0.0;
 
     for (int i = 0; i < windowSize; ++i)
     {
         const std::int64_t position = first + i;
-        const float value = position >= 0 ? decimated[(size_t) (position & (decimatedSize - 1))] : 0.0f;
-        window[(size_t) i] = value;
-        energy += (double) value * value;
+        window[(size_t) i] = position >= 0 ? decimated[(size_t) (position & decimatedMask)] : 0.0f;
     }
 
-    const VoiceFrame& previous = frames[(size_t) ((frameCount - 1) & (numFrames - 1))];
+    const VoiceFrame& previous = frames[(size_t) ((frameCount - 1) & (frameMemory - 1))];
     const float previousHz = frameCount > 0 && previous.voiced ? previous.frequencyHz : 0.0f;
-    const auto found = detector.analyse (window.data(), previousHz);
+
+    frames[(size_t) (frameCount & (frameMemory - 1))] = describe (window.data(), previousHz);
+    ++frameCount;
+}
+
+VoiceFrame VoiceAnalyzer::describe (const float* samples, float previousHz) noexcept
+{
+    double energy = 0.0;
+
+    for (int i = 0; i < windowSize; ++i)
+        energy += (double) samples[i] * samples[i];
+
+    const auto found = detector.analyse (samples, previousHz);
 
     VoiceFrame frame;
     frame.frequencyHz = found.frequencyHz;
@@ -154,9 +171,7 @@ void VoiceAnalyzer::analyseFrame() noexcept
                 && frame.levelDb >= voicedLevelDb
                 && found.frequencyHz >= (float) timing::minPitchHz
                 && found.frequencyHz <= (float) timing::maxPitchHz;
-
-    frames[(size_t) (frameCount & (numFrames - 1))] = frame;
-    ++frameCount;
+    return frame;
 }
 
 std::int64_t VoiceAnalyzer::frameTime (std::int64_t frameIndex) const noexcept
@@ -172,28 +187,47 @@ std::int64_t VoiceAnalyzer::getNewestFrameTime() const noexcept
     return frameCount > 0 ? frameTime (frameCount - 1) : std::numeric_limits<std::int64_t>::min() / 4;
 }
 
-VoiceFrame VoiceAnalyzer::getFrameAt (std::int64_t inputTime) const noexcept
+VoiceFrame VoiceAnalyzer::frameAt (std::int64_t inputTime, int framesLater) const noexcept
 {
     if (frameCount == 0)
         return {};
 
     // Limit the request first so that the arithmetic below cannot overflow.
     const std::int64_t newest = frameCount - 1;
-    const std::int64_t oldest = juce::jmax ((std::int64_t) 0, frameCount - numFrames);
+    const std::int64_t oldest = juce::jmax ((std::int64_t) 0, frameCount - visibleFrames);
     const std::int64_t time = juce::jlimit (frameTime (oldest), frameTime (newest), inputTime);
 
     const std::int64_t nearest = floorDivide (2 * (time - frameTime (0)) + frameInterval, 2 * (std::int64_t) frameInterval);
-    return frames[(size_t) (juce::jlimit (oldest, newest, nearest) & (numFrames - 1))];
+
+    // With the sound arriving later, that frame would hold what an earlier
+    // one holds, and the first ones the silence before the sound.
+    const std::int64_t held = juce::jlimit (oldest, newest, nearest) - framesLater;
+    return held >= 0 ? frames[(size_t) (held & (frameMemory - 1))] : silentFrame;
 }
 
-float VoiceAnalyzer::getDecimated (std::int64_t index) const noexcept
+float VoiceAnalyzer::decimatedAt (std::int64_t index, int decimatedLater) const noexcept
 {
     const std::int64_t position = index + filterDelay;
 
-    if (position < 0 || position >= decimatedCount || position < decimatedCount - decimatedSize)
+    if (position < 0 || position >= decimatedCount || position < decimatedCount - visibleDecimated)
         return 0.0f;
 
-    return decimated[(size_t) (position & (decimatedSize - 1))];
+    const std::int64_t held = position - decimatedLater;
+    return held >= 0 ? decimated[(size_t) (held & decimatedMask)] : 0.0f;
+}
+
+//==============================================================================
+VoiceView::VoiceView (const VoiceAnalyzer& analyzerToRead, int samplesLater) noexcept
+    : analyzer (analyzerToRead)
+{
+    if (samplesLater > 0)
+    {
+        const int interval = analyzer.getFrameInterval();
+        jassert (interval > 0 && samplesLater % interval == 0);
+        framesLater = juce::jmin (samplesLater / juce::jmax (1, interval), VoiceAnalyzer::maxViewFrames);
+        jassert (framesLater * interval == samplesLater); // no further back than maxViewFrames
+        decimatedLater = framesLater * analyzer.frameHop;
+    }
 }
 
 void VoiceAnalyzer::followSibilance (float sample) noexcept

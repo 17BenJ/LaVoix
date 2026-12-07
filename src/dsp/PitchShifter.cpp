@@ -123,7 +123,7 @@ void PitchShifter::reset() noexcept
     synthesis = 0.0;
 }
 
-void PitchShifter::process (const VoiceAnalyzer& analyzer, const float* input, float* shifted, float* dry,
+void PitchShifter::process (const VoiceView& voice, const float* input, float* shifted, float* dry,
                             int numChannels) noexcept
 {
     ++now;
@@ -136,7 +136,7 @@ void PitchShifter::process (const VoiceAnalyzer& analyzer, const float* input, f
     // Find cycles and lay grains down for as long as what has been heard allows.
     for (;;)
     {
-        bool worked = findNextMark (analyzer);
+        bool worked = findNextMark (voice);
 
         while (placeNextGrain())
             worked = true;
@@ -159,7 +159,7 @@ void PitchShifter::process (const VoiceAnalyzer& analyzer, const float* input, f
 }
 
 //==============================================================================
-bool PitchShifter::findNextMark (const VoiceAnalyzer& analyzer) noexcept
+bool PitchShifter::findNextMark (const VoiceView& voice) noexcept
 {
     if (newestMark - currentMark >= numMarks - 4)
         return false; // not reached: grains are laid down as soon as their marks are known
@@ -169,19 +169,19 @@ bool PitchShifter::findNextMark (const VoiceAnalyzer& analyzer) noexcept
     if (! pending.known)
     {
         // The frame centred closest to the mark: the next one would be further away.
-        if ((double) analyzer.getNewestFrameTime() < from - 0.5 * analyzer.getFrameInterval())
+        if ((double) voice.getNewestFrameTime() < from - 0.5 * voice.getFrameInterval())
             return false;
 
-        lookUpCycle (analyzer, from);
+        lookUpCycle (voice, from);
         pending.known = true;
     }
 
-    if (pending.voiced && analyzer.getNewestDecimatedIndex() < pending.base + pending.length - 1)
+    if (pending.voiced && voice.getNewestDecimatedIndex() < pending.base + pending.length - 1)
         return false;
 
     double next = from + unvoicedStep;
     double cycleSamples = 0.0;
-    const bool voiced = pending.voiced && followCycle (analyzer, from, cycleSamples, next);
+    const bool voiced = pending.voiced && followCycle (voice, from, cycleSamples, next);
 
     if (! voiced)
         next = from + unvoicedStep;
@@ -212,17 +212,17 @@ bool PitchShifter::findNextMark (const VoiceAnalyzer& analyzer) noexcept
     return true;
 }
 
-void PitchShifter::lookUpCycle (const VoiceAnalyzer& analyzer, double from) noexcept
+void PitchShifter::lookUpCycle (const VoiceView& voice, double from) noexcept
 {
     pending.voiced = false;
 
-    const auto frame = analyzer.getFrameAt ((std::int64_t) std::llround (from));
+    const auto frame = voice.getFrameAt ((std::int64_t) std::llround (from));
 
     if (! frame.voiced || ! (frame.frequencyHz > 0.0f))
         return;
 
     // Everything below is counted in samples of the reduced-rate signal.
-    const int decimation = analyzer.getDecimation();
+    const int decimation = voice.getDecimation();
     const double period = rate / ((double) frame.frequencyHz * decimation);
     const int longest = (int) std::floor (maxSpacing / ((1.0 + steerAhead) * decimation)) - 1;
 
@@ -236,7 +236,7 @@ void PitchShifter::lookUpCycle (const VoiceAnalyzer& analyzer, double from) noex
     // latency after it was heard: what is left of the latency is how far
     // beyond the mark the sound can be waited for.
     const double left = from - mark (newestMark - 1).position;
-    const int room = (int) std::floor ((latency - left - analyzer.getDecimatedWait()) / decimation) - 1;
+    const int room = (int) std::floor ((latency - left - voice.getDecimatedWait()) / decimation) - 1;
 
     const int lagLow = juce::jmax (kernelTaps / 2, (int) std::floor ((1.0 - searchRange) * period));
     const int lagHigh = juce::jmin ((int) std::ceil ((1.0 + searchRange) * period), longest,
@@ -273,15 +273,15 @@ void PitchShifter::lookUpCycle (const VoiceAnalyzer& analyzer, double from) noex
     pending.leastEnergy = window * std::pow (10.0, 0.1 * ((double) frame.levelDb + faintDb));
 }
 
-bool PitchShifter::followCycle (const VoiceAnalyzer& analyzer, double from, double& cycleSamples, double& next) noexcept
+bool PitchShifter::followCycle (const VoiceView& voice, double from, double& cycleSamples, double& next) noexcept
 {
-    const int decimation = analyzer.getDecimation();
+    const int decimation = voice.getDecimation();
     const int window = pending.window;
     const std::int64_t base = pending.base; // scratch[i] is the reduced-rate sample base + i
-    jassert (analyzer.getNewestDecimatedIndex() >= base + pending.length - 1); // all of it has been heard
+    jassert (voice.getNewestDecimatedIndex() >= base + pending.length - 1); // all of it has been heard
 
     for (int i = 0; i < pending.length; ++i)
-        scratch[(size_t) i] = analyzer.getDecimated (base + i);
+        scratch[(size_t) i] = voice.getDecimated (base + i);
 
     // How much one cycle of sound, centred on the mark, looks like the sound
     // `lag` later: 1 when the two are the same, whatever their level. Centred

@@ -135,7 +135,7 @@ struct Run
 struct Bench
 {
     Bench (double rate, int channels, int inputDelayToUse = 0, int latencyToUse = -1)
-        : latency (latencyToUse >= 0 ? latencyToUse : timing::latencySamples (rate)), inputDelay (inputDelayToUse)
+        : latency (latencyToUse >= 0 ? latencyToUse : timing::engineLatencySamples (rate)), inputDelay (inputDelayToUse)
     {
         analyzer.prepare (rate);
         shifter.prepare (rate, channels, inputDelay, latency);
@@ -226,7 +226,7 @@ TEST_CASE ("sans consigne, le son ressort tel quel, 45 ms plus tard", "[shifter]
             const auto run = shift (sound, rate, nullptr);
             const auto expected = delayed (sound, run.latency);
 
-            REQUIRE (run.latency == timing::latencySamples (rate));
+            REQUIRE (run.latency == timing::engineLatencySamples (rate));
             CHECK (identical (run.dry, 0, expected, 0));
             CHECK (maxDifferenceDb (run.shifted, expected, 0, sound.getNumSamples()) <= -100.0);
             CHECK (run.lateGrains == 0);
@@ -486,7 +486,7 @@ TEST_CASE ("une attaque sort au bon moment", "[shifter]")
 
     const double seconds = (double) first * window / sampleRate;
     INFO ("attaque entendue à " << seconds << " s");
-    CHECK (seconds == Approx (0.3 + timing::latencySeconds).margin (0.010));
+    CHECK (seconds == Approx (0.3 + timing::engineLatencySeconds).margin (0.010));
 }
 
 TEST_CASE ("la note est suivie dès ses premiers cycles", "[shifter]")
@@ -692,7 +692,7 @@ TEST_CASE ("le compteur de grains en retard compte vraiment", "[shifter]")
     CHECK (juce::exactlyEqual (run.shifted.getMagnitude (0, quietFrom, at (1.0) - quietFrom), 0.0f));
 
     // prepare() starts the count again.
-    bench.shifter.prepare (sampleRate, 1, 0, timing::latencySamples (sampleRate));
+    bench.shifter.prepare (sampleRate, 1, 0, timing::engineLatencySamples (sampleRate));
     CHECK (bench.shifter.getLateGrainCount() == 0);
 }
 

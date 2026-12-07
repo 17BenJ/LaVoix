@@ -33,7 +33,7 @@ void SignalPath::prepare (double sampleRate, int numChannels)
 {
     rate = sampleRate;
     channels = juce::jlimit (1, PitchShifter::maxChannels, numChannels);
-    latency = timing::latencySamples (rate);
+    latency = timing::engineLatencySamples (rate);
 
     analyzer.prepare (rate);
     deEsser.prepare (rate, channels);

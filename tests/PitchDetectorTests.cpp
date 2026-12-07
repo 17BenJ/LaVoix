@@ -79,10 +79,16 @@ double levelOf (const std::vector<float>& x, size_t from)
 
 TEST_CASE ("retards annoncés", "[pitch]")
 {
-    CHECK (timing::latencySamples (44100.0) == 1985);
-    CHECK (timing::latencySamples (48000.0) == 2160);
-    CHECK (timing::latencySamples (96000.0) == 4320);
-    CHECK (timing::latencySamples (192000.0) == 8640);
+    // The de-esser and the pitch engine: 45 ms, as at stage 2.
+    CHECK (timing::engineLatencySamples (44100.0) == 1985);
+    CHECK (timing::engineLatencySamples (48000.0) == 2160);
+    CHECK (timing::engineLatencySamples (96000.0) == 4320);
+    CHECK (timing::engineLatencySamples (192000.0) == 8640);
+    // The whole plugin: 200 ms.
+    CHECK (timing::pluginLatencySamples (44100.0) == 8820);
+    CHECK (timing::pluginLatencySamples (48000.0) == 9600);
+    CHECK (timing::pluginLatencySamples (96000.0) == 19200);
+    CHECK (timing::pluginLatencySamples (192000.0) == 38400);
     CHECK (timing::deEsserLookaheadSamples (48000.0) == 240);
     CHECK (timing::deEsserLookaheadSamples (44100.0) == 221);
 }

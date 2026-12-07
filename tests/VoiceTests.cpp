@@ -360,7 +360,7 @@ TEST_CASE ("le retard mesuré est le retard annoncé à l'hôte", "[voice]")
         Plugin plugin (rate);
         plugin.set (ParamIDs::deessOn, 0.0f);
         const int latency = plugin.processor.getLatencySamples();
-        REQUIRE (latency == timing::latencySamples (rate));
+        REQUIRE (latency == timing::engineLatencySamples (rate));
 
         const auto noise = dullNoise (0.5, rate, 4u);
         const auto noiseOut = plugin.play (noise);

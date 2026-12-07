@@ -47,7 +47,7 @@ public:
     /** Once per input sample, right after analyzer.push().
         input: the sample of input time (now - inputDelaySamples);
         shifted and dry: the samples of input time (now - latencySamples). */
-    void process (const VoiceAnalyzer& analyzer, const float* input, float* shifted, float* dry,
+    void process (const VoiceView& voice, const float* input, float* shifted, float* dry,
                   int numChannels) noexcept;
 
     /** Grains that could not be laid down in time since prepare(). The
@@ -83,9 +83,9 @@ private:
 
     Mark& mark (std::int64_t index) noexcept { return marks[(size_t) (index & (numMarks - 1))]; }
 
-    bool findNextMark (const VoiceAnalyzer& analyzer) noexcept;
-    void lookUpCycle (const VoiceAnalyzer& analyzer, double from) noexcept;
-    bool followCycle (const VoiceAnalyzer& analyzer, double from, double& cycleSamples, double& next) noexcept;
+    bool findNextMark (const VoiceView& voice) noexcept;
+    void lookUpCycle (const VoiceView& voice, double from) noexcept;
+    bool followCycle (const VoiceView& voice, double from, double& cycleSamples, double& next) noexcept;
     bool placeNextGrain() noexcept;
 
     double rate = 0.0;

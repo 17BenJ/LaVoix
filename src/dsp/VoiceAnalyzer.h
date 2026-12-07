@@ -34,12 +34,18 @@ public:
     static constexpr float voicedClarity = 0.6f;
     static constexpr float voicedLevelDb = -60.0f;
 
+    /** How far back a VoiceView can look, in frames (half a second). */
+    static constexpr int maxViewFrames = 192;
+
     void prepare (double sampleRate);
     void reset() noexcept;
 
     /** Takes the next input sample. Its input time is the number of samples
         pushed before it. */
     void push (float monoSample) noexcept;
+
+    /** Samples pushed since prepare() or reset(): the input time of the next one. */
+    std::int64_t getSampleCount() const noexcept { return sampleCount; }
 
     //==========================================================================
     /** Input samples between two frames. */
@@ -55,7 +61,7 @@ public:
 
     /** The frame centred closest to an input time. The last 64 are kept;
         asking outside them gives the oldest or the newest. */
-    VoiceFrame getFrameAt (std::int64_t inputTime) const noexcept;
+    VoiceFrame getFrameAt (std::int64_t inputTime) const noexcept { return frameAt (inputTime, 0); }
 
     //==========================================================================
     /** One sample of the reduced-rate signal is kept out of this many. */
@@ -71,7 +77,7 @@ public:
 
     /** The reduced-rate signal (below about 4.5 kHz, rumble removed).
         0 outside the 4096 newest samples. */
-    float getDecimated (std::int64_t index) const noexcept;
+    float getDecimated (std::int64_t index) const noexcept { return decimatedAt (index, 0); }
 
     //==========================================================================
     /** 0 to 1: how much the sample just pushed belongs to a sibilant. */
@@ -82,6 +88,8 @@ public:
     float getSibilantFrequencyHz() const noexcept { return sibilantHz; }
 
 private:
+    friend class VoiceView;
+
     struct Biquad
     {
         void setHighPass (double sampleRate, double frequencyHz, double q) noexcept;
@@ -99,22 +107,30 @@ private:
         float z1 = 0.0f, z2 = 0.0f;
     };
 
-    static constexpr int decimatedSize = 4096; // a power of two
-    static constexpr int numFrames = 64;       // a power of two
-    static constexpr int filterDelay = 6;      // of the decimator, in reduced-rate samples
+    // What can be asked for, and what is kept so that a VoiceView can still
+    // answer the same questions maxViewFrames later.
+    static constexpr int visibleDecimated = 4096;
+    static constexpr int visibleFrames = 64;
+    static constexpr int frameMemory = 256; // a power of two, visibleFrames + maxViewFrames
+    static constexpr int filterDelay = 6;   // of the decimator, in reduced-rate samples
     static constexpr float defaultSibilantHz = 6500.0f;
 
     void analyseFrame() noexcept;
+    VoiceFrame describe (const float* samples, float previousHz) noexcept;
+    VoiceFrame frameAt (std::int64_t inputTime, int framesLater) const noexcept;
+    float decimatedAt (std::int64_t index, int decimatedLater) const noexcept;
     void followSibilance (float sample) noexcept;
     std::int64_t frameTime (std::int64_t frameIndex) const noexcept;
 
     double sampleRate = 0.0;
+    std::int64_t sampleCount = 0;
 
     // Reduced-rate signal
     Decimator decimator;
     int decimation = 1;
     Biquad rumbleFilter;
-    std::vector<float> decimated;
+    std::vector<float> decimated; // a power of two long
+    std::int64_t decimatedMask = 0;
     std::int64_t decimatedCount = 0;
 
     // Frames
@@ -124,7 +140,8 @@ private:
     int frameInterval = 0; // the same in input samples
     int untilNextFrame = 0;
     std::vector<float> window;
-    std::array<VoiceFrame, numFrames> frames;
+    std::array<VoiceFrame, frameMemory> frames;
+    VoiceFrame silentFrame; // what a window of silence gives
     std::int64_t frameCount = 0;
 
     // Sibilance
@@ -137,4 +154,33 @@ private:
     float crossings = 0.0f, crossingTime = 0.0f;
     float sibilance = 0.0f;
     float sibilantHz = defaultSibilantHz;
+};
+
+//==============================================================================
+/** The analysis as it would be had the same sound arrived `samplesLater`
+    later: same counts and times, contents taken that much earlier.
+
+    Whoever works on a delayed copy of the voice reads the analysis through
+    this, and sees exactly what it would have seen with the voice arriving
+    late and nothing delayed. `samplesLater` is a whole number of frames, at
+    most VoiceAnalyzer::maxViewFrames. Made anew wherever it is needed: it
+    only holds on to the analyzer, which must have been prepared. */
+class VoiceView
+{
+public:
+    VoiceView (const VoiceAnalyzer& analyzerToRead, int samplesLater = 0) noexcept; // implicit on purpose
+
+    int getFrameInterval() const noexcept { return analyzer.getFrameInterval(); }
+    std::int64_t getNewestFrameTime() const noexcept { return analyzer.getNewestFrameTime(); }
+    std::int64_t getFrameCount() const noexcept { return analyzer.getFrameCount(); }
+    VoiceFrame getFrameAt (std::int64_t inputTime) const noexcept { return analyzer.frameAt (inputTime, framesLater); }
+
+    int getDecimation() const noexcept { return analyzer.getDecimation(); }
+    std::int64_t getNewestDecimatedIndex() const noexcept { return analyzer.getNewestDecimatedIndex(); }
+    int getDecimatedWait() const noexcept { return analyzer.getDecimatedWait(); }
+    float getDecimated (std::int64_t index) const noexcept { return analyzer.decimatedAt (index, decimatedLater); }
+
+private:
+    const VoiceAnalyzer& analyzer;
+    int framesLater = 0, decimatedLater = 0;
 };

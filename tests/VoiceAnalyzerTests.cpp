@@ -483,3 +483,105 @@ TEST_CASE ("l'analyse tient à toutes les fréquences, même inhabituelles", "[a
         CHECK (analyzer.getSibilantFrequencyHz() <= 10000.0f);
     }
 }
+
+//==============================================================================
+namespace
+{
+bool sameFrame (const VoiceFrame& a, const VoiceFrame& b)
+{
+    return juce::exactlyEqual (a.frequencyHz, b.frequencyHz) && juce::exactlyEqual (a.clarity, b.clarity)
+        && juce::exactlyEqual (a.levelDb, b.levelDb) && a.voiced == b.voiced;
+}
+
+/** Two seconds of a gliding voice with a hole in the middle. */
+juce::AudioBuffer<float> voiceWithSilence (double rate)
+{
+    VoiceSpec spec;
+    spec.sampleRate = rate;
+    spec.midiNote = [] (double t) { return 57.0 + 2.0 * t; };
+    spec.gain = [] (double t) { return t > 0.85 && t < 1.15 ? 0.0 : 1.0; };
+    spec.breath = 0.02f;
+    return synthVoice (spec, (int) (2.0 * rate));
+}
+
+/** How many of the answers of `view` differ from those of `reference`. */
+template <typename Reference>
+int differences (const VoiceView& view, const Reference& reference, bool everything)
+{
+    int count = 0;
+    count += view.getFrameCount() != reference.getFrameCount() ? 1 : 0;
+    count += view.getNewestFrameTime() != reference.getNewestFrameTime() ? 1 : 0;
+    count += view.getNewestDecimatedIndex() != reference.getNewestDecimatedIndex() ? 1 : 0;
+    count += view.getFrameInterval() != reference.getFrameInterval() ? 1 : 0;
+    count += view.getDecimation() != reference.getDecimation() ? 1 : 0;
+    count += view.getDecimatedWait() != reference.getDecimatedWait() ? 1 : 0;
+
+    if (everything)
+    {
+        const std::int64_t now = reference.getNewestFrameTime();
+
+        if (reference.getFrameCount() > 0)
+            for (std::int64_t time = now - 12000; time <= now + 2000; time += 97)
+                count += sameFrame (view.getFrameAt (time), reference.getFrameAt (time)) ? 0 : 1;
+
+        const std::int64_t newest = reference.getNewestDecimatedIndex();
+
+        for (std::int64_t index = newest - 5000; index <= newest + 50; index += 7)
+            count += juce::exactlyEqual (view.getDecimated (index), reference.getDecimated (index)) ? 0 : 1;
+    }
+
+    return count;
+}
+} // namespace
+
+TEST_CASE ("une vue retardée montre ce qu'aurait entendu une analyse nourrie plus tard", "[analyzer][view]")
+{
+    for (const double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        INFO ("fréquence " << rate);
+        const auto sound = voiceWithSilence (rate);
+        const int length = sound.getNumSamples();
+
+        VoiceAnalyzer early, late;
+        early.prepare (rate);
+        late.prepare (rate);
+
+        const int delay = 58 * early.getFrameInterval();
+        const VoiceView view (early, delay);
+        int wrong = 0, voiced = 0;
+
+        for (int i = 0; i < length + delay; ++i)
+        {
+            early.push (i < length ? sound.getSample (0, i) : 0.0f);
+            late.push (i >= delay ? sound.getSample (0, i - delay) : 0.0f);
+            wrong += differences (view, late, i % 64 == 0);
+
+            if (i % 64 == 0 && view.getFrameAt (view.getNewestFrameTime()).voiced)
+                ++voiced;
+        }
+
+        CHECK (wrong == 0);
+        CHECK (voiced > 100); // the comparison did see a voice go by
+    }
+}
+
+TEST_CASE ("une vue sans retard est l'analyse elle-même", "[analyzer][view]")
+{
+    const auto sound = voiceWithSilence (48000.0);
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (48000.0);
+    const VoiceView view (analyzer);
+    int wrong = 0;
+
+    for (int i = 0; i < sound.getNumSamples(); ++i)
+    {
+        analyzer.push (sound.getSample (0, i));
+        wrong += differences (view, analyzer, i % 64 == 0);
+        wrong += analyzer.getSampleCount() != i + 1 ? 1 : 0;
+    }
+
+    CHECK (wrong == 0);
+
+    analyzer.reset();
+    CHECK (analyzer.getSampleCount() == 0);
+}
