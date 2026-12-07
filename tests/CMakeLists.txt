@@ -10,12 +10,14 @@ add_executable(lavoix_tests
     LevelMeterTests.cpp
     ParameterTests.cpp
     ProcessorTests.cpp
-    ScalesTests.cpp)
+    ScalesTests.cpp
+    SupportTests.cpp)
 
 # The tests reuse the plugin's own compiled code and JUCE build settings,
 # so nothing is compiled twice and the tests see exactly what ships.
 target_link_libraries(lavoix_tests PRIVATE LaVoix Catch2::Catch2)
 target_include_directories(lavoix_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
     $<TARGET_PROPERTY:LaVoix,INCLUDE_DIRECTORIES>)
 target_compile_definitions(lavoix_tests PRIVATE
     $<TARGET_PROPERTY:LaVoix,COMPILE_DEFINITIONS>)
