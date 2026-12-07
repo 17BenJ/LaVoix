@@ -297,11 +297,22 @@ TEST_CASE ("la note visée appartient à la gamme", "[corrector]")
     inScale.reset();
     CHECK (hold (inScale, 60.8, 0.05).target.back() == Approx (60.0f));
 
-    // Hysteresis is counted on the way from one note of the scale to the next.
+    // Hysteresis is counted on the way from one note of the scale to the
+    // next: sliding up from Do, the voice has to go 65 % of the way to Ré.
+    const auto slide = [] (double from, double to)
+    {
+        return [from, to] (double seconds) { return from + (to - from) * juce::jmin (1.0, seconds / 0.1); };
+    };
+
     inScale.reset();
     hold (inScale, 60.0, 0.1);
-    CHECK (hold (inScale, 61.2, 0.3).target.back() == Approx (60.0f));
-    CHECK (hold (inScale, 61.4, 0.3).target.back() == Approx (62.0f));
+    CHECK (sing (inScale, slide (60.0, 61.2), 0.4).target.back() == Approx (60.0f));
+    CHECK (sing (inScale, slide (61.2, 61.4), 0.4).target.back() == Approx (62.0f));
+
+    // Jumping there in one go is no slide: a new note, the nearest one.
+    inScale.reset();
+    hold (inScale, 60.0, 0.1);
+    CHECK (hold (inScale, 61.2, 0.3).target.back() == Approx (62.0f));
 
     // A scale of one note: every La is a target, the nearest one wins.
     auto onlyLa = correctorWith (1.0f, 0.0f, 1.0f, (scales::Mask) (1u << 9));
@@ -407,4 +418,238 @@ TEST_CASE ("ce que la fenêtre affichera : note chantée, note visée, note corr
     corrector.reset();
     CHECK (juce::exactlyEqual (corrector.getTargetNote(), -1.0f));
     CHECK (juce::exactlyEqual (corrector.getSungNote(), -1.0f));
+}
+
+namespace
+{
+/** A note measured cycle after cycle by the shifter, as it really comes
+    out at the start of a note sung on "a": the first cycles are read
+    wrong, then the reading settles on what is sung. */
+struct Onset
+{
+    float sung;                  // what the singer really sings
+    float cycleSeconds;
+    std::vector<float> measured; // the first cycles, as measured
+};
+
+const Onset highDo { 83.75f, 0.00097f, { 81.24f, 83.11f, 85.59f, 83.31f, 83.04f, 84.31f, 83.51f,
+                                         83.49f, 84.10f, 83.75f, 83.57f, 83.83f, 83.76f, 83.68f } };
+const Onset middleLa { 68.75f, 0.0023f, { 67.70f, 68.21f, 69.13f, 68.61f, 68.75f, 68.79f, 68.72f, 68.76f } };
+
+/** Plays the onset, then the steady note, and tells what was played: the
+    note really sung plus the correction, cycle by cycle. */
+Sung singOnset (PitchCorrector& corrector, const Onset& onset, double seconds)
+{
+    Sung sung;
+    const int cycles = (int) std::lround (seconds / onset.cycleSeconds);
+
+    for (int i = 0; i < cycles; ++i)
+    {
+        const float measured = i < (int) onset.measured.size() ? onset.measured[(size_t) i] : onset.sung;
+        const float correction = corrector.process (true, measured, onset.cycleSeconds);
+        sung.correction.push_back (correction);
+        sung.corrected.push_back (onset.sung + correction);
+        sung.target.push_back (corrector.getTargetNote());
+    }
+
+    return sung;
+}
+
+const scales::Mask laMineur = scales::maskFor (9, scales::Type::minor, 0);
+} // namespace
+
+TEST_CASE ("début de note mal mesuré : aucun cycle n'est tiré vers une fausse note", "[corrector]")
+{
+    for (const auto* onset : { &highDo, &middleLa })
+    {
+        INFO ("note chantée : " << onset->sung);
+        auto corrector = correctorWith (1.0f, 0.0f);
+        const auto played = singOnset (corrector, *onset, 0.2);
+        const float right = std::round (onset->sung);
+
+        for (size_t i = 0; i < played.corrected.size(); ++i)
+        {
+            INFO ("cycle " << i << ", à " << (float) i * onset->cycleSeconds * 1000.0f << " ms");
+
+            // While the reading settles: never far from the right note.
+            CHECK (std::abs (played.corrected[i] - right) <= 0.6f);
+
+            // 15 ms into the note, the right one is aimed at and reached.
+            if ((float) i * onset->cycleSeconds >= 0.015f)
+            {
+                CHECK (played.target[i] == Approx (right));
+                CHECK (std::abs (played.corrected[i] - right) <= 0.1f);
+            }
+        }
+    }
+}
+
+TEST_CASE ("après une consonne, même brève, la note est une nouvelle note", "[corrector]")
+{
+    SECTION ("un grand saut : la nouvelle note n'est jamais tirée vers l'ancienne")
+    {
+        auto corrector = correctorWith (1.0f, 0.0f, 1.0f, laMineur);
+        hold (corrector, 45.0, 0.3);
+        rest (corrector, 0.03);
+
+        const auto after = hold (corrector, 64.1, 0.2, 0.003);
+
+        for (size_t i = 0; i < after.corrected.size(); ++i)
+        {
+            INFO ("cycle " << i);
+            CHECK (after.target[i] == Approx (64.0f));
+            CHECK (after.corrected[i] == Approx (64.0f).margin (0.02));
+        }
+    }
+
+    SECTION ("aux réglages d'origine non plus")
+    {
+        auto corrector = correctorWith (0.5f, 0.5f, 1.0f, laMineur);
+        hold (corrector, 45.0, 0.3);
+        rest (corrector, 0.03);
+
+        for (const float correction : hold (corrector, 64.1, 0.2, 0.003).correction)
+        {
+            CHECK (correction <= 0.02f);
+            CHECK (correction >= -0.12f);
+        }
+    }
+
+    SECTION ("une note voisine : la plus proche, pas celle d'avant")
+    {
+        // Do, a 10 ms consonant, then a note nearer Ré than Do. Tied to the
+        // Do without the consonant, it would count as a slide away from it.
+        auto corrector = correctorWith (1.0f, 0.0f, 1.0f, doMajeur);
+        hold (corrector, 60.0, 0.3);
+        rest (corrector, 0.01);
+
+        const auto after = hold (corrector, 61.2, 0.1);
+        CHECK (after.target.front() == Approx (62.0f));
+        CHECK (after.corrected.front() == Approx (62.0f).margin (0.02));
+    }
+}
+
+TEST_CASE ("un saut de note sans reprendre son souffle n'est pas tiré vers l'ancienne note", "[corrector]")
+{
+    auto corrector = correctorWith (1.0f, 0.0f, 1.0f, laMineur);
+    hold (corrector, 57.0, 0.3, 0.003);
+
+    const auto after = hold (corrector, 64.1, 0.2, 0.003);
+
+    // The first cycle could be one cycle read wrong: it is left alone.
+    CHECK (std::abs (after.correction.front()) <= 0.02f);
+
+    // The second says it is a new note.
+    for (size_t i = 1; i < after.corrected.size(); ++i)
+    {
+        INFO ("cycle " << i);
+        CHECK (after.target[i] == Approx (64.0f));
+        CHECK (after.corrected[i] == Approx (64.0f).margin (0.02));
+    }
+}
+
+TEST_CASE ("une mesure aberrante au milieu d'une note ne déplace rien", "[corrector]")
+{
+    auto corrector = correctorWith (1.0f, 0.0f);
+    hold (corrector, 68.75, 0.3, 0.0023);
+
+    // One cycle read two semitones off: the note sung has not moved, and
+    // that cycle must not be dragged two semitones to make up for it. It
+    // gets what its neighbours get.
+    const float stray = corrector.process (true, 70.8f, 0.0023f);
+    CHECK (stray == Approx (0.25f).margin (0.02));
+    CHECK (corrector.getTargetNote() == Approx (69.0f));
+
+    const auto after = hold (corrector, 68.75, 0.1, 0.0023);
+
+    for (size_t i = 0; i < after.corrected.size(); ++i)
+    {
+        CHECK (after.target[i] == Approx (69.0f));
+        CHECK (after.corrected[i] == Approx (69.0f).margin (0.02));
+    }
+}
+
+TEST_CASE ("un cycle perdu au milieu d'une note ne fait rien oublier", "[corrector]")
+{
+    auto corrector = correctorWith (0.5f, 0.5f);
+    const float before = hold (corrector, 60.3, 0.6).last();
+    REQUIRE (before < -0.2f);
+
+    REQUIRE (juce::exactlyEqual (corrector.process (false, 0.0f, 0.005f), 0.0f));
+    CHECK (corrector.getTargetNote() == Approx (60.0f));
+
+    const auto after = hold (corrector, 60.3, 0.1);
+
+    for (size_t i = 0; i < after.correction.size(); ++i)
+    {
+        CHECK (after.target[i] == Approx (60.0f));
+        CHECK (after.correction[i] == Approx (before).margin (0.01));
+    }
+}
+
+TEST_CASE ("une voix qui ne se pose pas : la cible ne papillonne pas longtemps", "[corrector]")
+{
+    // A rough voice: two readings 0.7 semitone apart, in turn, around the
+    // middle between two notes. They never agree; after 30 ms the smoothed
+    // note decides, and stays decided.
+    auto corrector = correctorWith (1.0f, 0.0f);
+    const auto sung = sing (corrector, [] (double seconds) { return std::lround (seconds / 0.005) % 2 == 0 ? 60.2 : 60.9; },
+                            0.5);
+
+    int changes = 0;
+
+    for (size_t i = 10; i + 1 < sung.target.size(); ++i)
+        changes += juce::exactlyEqual (sung.target[i], sung.target[i + 1]) ? 0 : 1;
+
+    CHECK (changes == 0);
+}
+
+TEST_CASE ("une note qui met 20 ms à se poser : la cible attend qu'elle y soit", "[corrector]")
+{
+    // The reading climbs for 20 ms before it shows what is sung: the note
+    // first looks nearer the one below. Watched for 30 ms, it is not held
+    // to that first impression.
+    const auto climbing = [] (double from, double to)
+    {
+        return [from, to] (double seconds) { return from + (to - from) * juce::jmin (1.0, seconds / 0.02); };
+    };
+
+    SECTION ("après une consonne")
+    {
+        auto corrector = correctorWith (1.0f, 0.0f);
+        hold (corrector, 60.0, 0.3, 0.0026);
+        rest (corrector, 0.03, 0.0026);
+
+        const auto note = sing (corrector, climbing (66.2, 66.75), 0.2, 0.0026);
+
+        for (size_t i = 10; i < note.target.size(); ++i) // from 26 ms on
+        {
+            CHECK (note.target[i] == Approx (67.0f));
+            CHECK (note.corrected[i] == Approx (67.0f).margin (0.02));
+        }
+    }
+
+    SECTION ("après un saut sans consonne")
+    {
+        auto corrector = correctorWith (1.0f, 0.0f, 1.0f, laMineur);
+        hold (corrector, 57.0, 0.3, 0.0026);
+
+        const auto note = sing (corrector, climbing (62.7, 63.4), 0.2, 0.0026);
+
+        for (size_t i = 10; i < note.target.size(); ++i)
+        {
+            CHECK (note.target[i] == Approx (64.0f));
+            CHECK (note.corrected[i] == Approx (64.0f).margin (0.02));
+        }
+    }
+}
+
+TEST_CASE ("après reset, la première note ne doit rien à celle d'avant", "[corrector]")
+{
+    auto corrector = correctorWith (1.0f, 0.0f);
+    hold (corrector, 60.0, 0.3);
+    corrector.reset();
+
+    CHECK (corrector.process (true, 64.3f, 0.005f) == Approx (-0.3f).margin (0.001));
+    CHECK (corrector.getTargetNote() == Approx (64.0f));
 }

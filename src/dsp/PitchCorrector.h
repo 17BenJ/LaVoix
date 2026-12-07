@@ -6,7 +6,12 @@
     aiming at and by how much to move what was sung.
 
     The target is the nearest note of the scale, and it stays put until the
-    voice has clearly left it. The correction then splits in two parts,
+    voice has clearly left it. A note that starts (after a consonant, a
+    breath, a silence, or a jump of more than a semitone) is a new note:
+    for its first 30 ms, the worst measured of all, the last three cycles
+    are read together and the nearest note is aimed at. So a single cycle
+    read wrong moves nothing, and the first cycle of a new note is never
+    dragged back to the note before. The correction then splits in two parts,
     blended by Humaniser: all the way to the target at every instant (no
     vibrato left: the robot), or only as far as the singer's *average*
     distance from the target (vibrato and slides intact, the centre of the
@@ -44,13 +49,19 @@ public:
 private:
     int nearestInScale (float note) const noexcept;
     bool wouldLeave (float note, int from) const noexcept;
+    int targetFrom (float note, int from) const noexcept;
     void forget() noexcept;
+    void endNote() noexcept;
 
     Settings settings;
     float speedSeconds = 0.0f;
 
     bool voicedNow = false;
     float silentSeconds = 0.0f;
+    float recent[3] = {};    // the last cycles of the note, newest first
+    int recentCount = 0;
+    bool settled = false;    // the note has been going for 30 ms
+    float settlingSeconds = 0.0f;
     float sungNote = 0.0f;   // followed over 25 ms: what the target is chosen from
     int target = -1;
     float offset = 0.0f;     // how far from the target the singer is on average
