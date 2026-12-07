@@ -45,7 +45,7 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Compilation
-        run: cmake --build build --target lavoix_tests lavoix_snapshot LaVoix_VST3
+        run: cmake --build build --target lavoix_tests lavoix_snapshot lavoix_render LaVoix_VST3
 
       - name: Tests
         run: xvfb-run -a ctest --test-dir build --output-on-failure
@@ -69,6 +69,13 @@ jobs:
             echo "::error::Assertion JUCE ou fuite mémoire détectée en mode débogage"
             exit 1
           fi
+
+      # A whole phrase through the plugin as built, block by block: it must
+      # come out on time, with no grain laid down late.
+      - name: Essai du traitement
+        run: |
+          build/lavoix_render demo demo.wav --spectrogramme spectrogramme.png | tee essai.txt
+          grep -q "grains en retard : 0" essai.txt
 
       # The picture is published; the build code it reports must be this commit's.
       - name: Aperçu de l'interface et code de fabrication

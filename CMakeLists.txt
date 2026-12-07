@@ -127,4 +127,14 @@ if(LAVOIX_BUILD_TESTS)
         $<TARGET_PROPERTY:LaVoix,INCLUDE_DIRECTORIES>)
     target_compile_definitions(lavoix_snapshot PRIVATE
         $<TARGET_PROPERTY:LaVoix,COMPILE_DEFINITIONS>)
+
+    # Runs a WAV file (or a synthetic phrase) through the plugin and measures
+    # the result, from the command line. It borrows the test voice.
+    add_executable(lavoix_render tools/Render.cpp)
+    target_link_libraries(lavoix_render PRIVATE LaVoix)
+    target_include_directories(lavoix_render PRIVATE
+        $<TARGET_PROPERTY:LaVoix,INCLUDE_DIRECTORIES>
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    target_compile_definitions(lavoix_render PRIVATE
+        $<TARGET_PROPERTY:LaVoix,COMPILE_DEFINITIONS>)
 endif()
