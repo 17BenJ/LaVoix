@@ -108,3 +108,19 @@ TEST_CASE ("le vumètre d'entrée suit le gain d'entrée", "[meter]")
 
     CHECK (processor.getInputMeter().read() == Approx (0.499f).margin (0.01));
 }
+
+TEST_CASE ("une crête déjà mesurée compte comme les autres", "[meter]")
+{
+    LevelMeter meter;
+    meter.pushPeak (0.2f);
+    meter.pushPeak (0.6f);
+    meter.pushPeak (std::numeric_limits<float>::quiet_NaN());
+    meter.pushPeak (0.4f);
+    CHECK (meter.read() == Approx (0.6f));
+    CHECK (meter.read() == Approx (0.0f).margin (1.0e-9));
+
+    const float sample = 0.9f;
+    meter.pushPeak (0.3f);
+    meter.push (&sample, 1);
+    CHECK (meter.read() == Approx (0.9f));
+}

@@ -24,8 +24,15 @@ public:
                 blockPeak = magnitude;
         }
 
+        pushPeak (blockPeak);
+    }
+
+    /** Audio thread. The same, for a peak measured elsewhere. */
+    void pushPeak (float blockPeak) noexcept
+    {
         float current = peak.load (std::memory_order_relaxed);
 
+        // Written so that an invalid peak (NaN) is skipped, not stored.
         while (blockPeak > current
                && ! peak.compare_exchange_weak (current, blockPeak, std::memory_order_relaxed))
         {

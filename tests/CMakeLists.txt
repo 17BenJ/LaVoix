@@ -17,6 +17,7 @@ add_executable(lavoix_tests
     ProcessorTests.cpp
     ScalesTests.cpp
     SupportTests.cpp
+    TimelineTests.cpp
     VoiceAnalyzerTests.cpp
     VoiceTests.cpp
     support/AllocationGuard.cpp)
