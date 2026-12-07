@@ -33,11 +33,12 @@ Glisse LaVoix sur la piste de voix et lance la lecture.
 
 - **Écoute** : le plugin cherche la gamme du morceau en écoutant la voix. Tant qu'il n'est pas sûr, il corrige vers la note la plus proche, toutes notes confondues. Dès qu'il a entendu assez de notes différentes (compte une dizaine de secondes de chant), il affiche la gamme trouvée et corrige dans cette gamme.
 - **Verrou** : la gamme est fixée. Un clic sur « Verrou » reprend la gamme qui vient d'être trouvée ; tu peux aussi choisir toi-même la tonique et la gamme, ou cliquer sur les touches du clavier pour autoriser ou interdire une note.
-- **Verrouille avant d'exporter.** En Écoute, la gamme est retrouvée à chaque lecture : le début d'un export pourrait ne pas être corrigé comme tu l'as entendu. Une fois verrouillé, le résultat est le même à chaque fois.
+- **Verrouille avant d'exporter.** En Écoute, le plugin se souvient de ce qu'il a entendu tant que le projet reste ouvert, mais il repart de zéro à chaque ouverture du projet : un export pourrait alors ne pas être corrigé comme tu l'as entendu. Une fois verrouillé, le résultat est le même à chaque fois.
 - Un clic sur « Écoute » alors qu'on y est déjà fait repartir l'écoute de zéro (utile si le morceau change de gamme).
-- **Vitesse** : à fond, la note saute tout de suite sur la bonne hauteur (effet « autotune » marqué) ; plus bas, elle y glisse en douceur.
-- **Humaniser** : garde le vibrato et les petites variations des notes tenues, pour un résultat naturel.
-- **Quantité** : dose la correction, de 0 % (rien) à 100 % (pile sur la note).
+- **Vitesse** : à fond, la correction est immédiate ; plus bas, la note glisse en douceur vers la bonne hauteur.
+- **Humaniser** : garde le vibrato et les petites variations des notes tenues, pour un résultat naturel. À 0, tout est aplati sur la note.
+- **Pour l'effet « autotune » marqué** : Vitesse à 100 et Humaniser à 0. Aux réglages d'origine (50 et 50), la correction est volontairement douce : une note très courte n'est ramenée qu'en partie.
+- **Quantité** : dose la correction, de 0 % (rien) à 100 % (la correction entière).
 - Sur le clavier, un point montre la note chantée et un contour clair la note visée. En dessous, deux courbes : la note chantée (terne) et la note corrigée (en couleur).
 
 LaVoix retarde le son de 45 millièmes de seconde, le temps d'analyser la voix. Ableton compense ce retard tout seul : à la lecture et à l'export, la voix reste calée sur le reste du morceau.
@@ -89,7 +90,7 @@ Pour savoir quelle version tu as : en haut de la fenêtre du plugin, à côté d
 
 ### Pendant l'enregistrement
 
-LaVoix est fait pour travailler une voix déjà enregistrée. Pour une prise, écoute-toi sans le plugin (désactive-le le temps d'enregistrer) : son retard de 45 millièmes de seconde, qu'Ableton compense tout seul à la lecture, s'entend dans le casque pendant qu'on chante.
+LaVoix est fait pour travailler une voix déjà enregistrée. Pour une prise, enregistre sur une piste sans LaVoix, ou retire-le de la piste le temps d'enregistrer : dans Ableton, un plugin simplement désactivé garde son retard. Ce retard de 45 millièmes de seconde, qu'Ableton compense tout seul à la lecture, s'entend dans le casque pendant qu'on chante.
 
 ## Pour les curieux : fabriquer le plugin soi-même
 
