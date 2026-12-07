@@ -2,6 +2,11 @@
 
 Date : 2026-12-07
 
+> **Complément** : `2026-12-07-lavoix-nettoyage-design.md` ajoute une étape
+> de nettoyage (anti-pop, respirations, bruits de bouche), porte le retard
+> fixe à environ 0,2 s, précise les presets et remplace la liste des étapes.
+> Là où les deux documents se contredisent, le complément l'emporte.
+
 ## 1. Intention
 
 LaVoix est un plugin de traitement de voix tout-en-un pour Ableton Live, livré
@@ -299,9 +304,12 @@ Chaque étape se termine par un plugin téléchargeable, à essayer dans Ableton
    l'installation. But : vérifier tout de suite qu'il s'ouvre dans Ableton
    chez l'utilisateur.
 2. **De-esser et Autotune** : analyse de la voix, gamme, correction.
-3. **Effets liés à la voix** : Harmonies, Doubleur, Formant.
-4. **Les sept autres effets** et les presets d'usine.
-5. **Réglage à l'oreille** d'après les retours de l'utilisateur.
+3. **Nettoyage** : anti-pop, respirations, bruits de bouche (voir le
+   complément).
+4. **Effets liés à la voix** : Harmonies, Doubleur, Formant ; menu des
+   presets et premiers presets.
+5. **Les sept autres effets** et la liste complète des presets.
+6. **Réglage à l'oreille** d'après les retours de l'utilisateur.
 
 ## 9. Décisions
 
