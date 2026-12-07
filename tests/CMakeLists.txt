@@ -1,0 +1,17 @@
+FetchContent_Declare(Catch2
+    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+    GIT_TAG v3.16.1
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(Catch2)
+
+add_executable(lavoix_tests
+    TestMain.cpp
+    ProcessorTests.cpp)
+
+# The tests reuse the plugin's own compiled code and JUCE build settings,
+# so nothing is compiled twice and the tests see exactly what ships.
+target_link_libraries(lavoix_tests PRIVATE LaVoix Catch2::Catch2)
+target_include_directories(lavoix_tests PRIVATE
+    $<TARGET_PROPERTY:LaVoix,INCLUDE_DIRECTORIES>)
+target_compile_definitions(lavoix_tests PRIVATE
+    $<TARGET_PROPERTY:LaVoix,COMPILE_DEFINITIONS>)
