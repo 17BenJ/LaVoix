@@ -24,6 +24,10 @@ constexpr double sureLead = 0.07;      // ahead of every other scale
 constexpr double noteShare = 0.03;     // a note counts as used from here…
 constexpr int sureNotes = 5;           // …and this many must be
 
+// What it takes to stay sure of the same scale
+constexpr double staySureShare = 0.85;
+constexpr double staySureLead = 0.03;
+
 // How much each degree of a key is used (Krumhansl & Kessler, 1982).
 constexpr std::array<double, 12> majorProfile { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
 constexpr std::array<double, 12> minorProfile { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
@@ -58,6 +62,7 @@ void KeyDetector::reset() noexcept
 {
     timeOn.fill (0.0);
     total = 0.0;
+    estimate = {};
     holding = false;
     quick = slow = 0.0f;
     heldSeconds = 0.0f;
@@ -105,9 +110,10 @@ void KeyDetector::push (bool voiced, float midiNote, float clarity, float second
     const int note = ((int) nearest % 12 + 12) % 12;
     timeOn[(size_t) note] += (double) weight * seconds;
     total += (double) weight * seconds;
+    estimate = judge();
 }
 
-KeyDetector::Estimate KeyDetector::getEstimate() const noexcept
+KeyDetector::Estimate KeyDetector::judge() const noexcept
 {
     if (total < minSeconds)
         return {};
@@ -165,13 +171,19 @@ KeyDetector::Estimate KeyDetector::getEstimate() const noexcept
             ++notesUsed;
     }
 
-    Estimate estimate;
-    estimate.mask = scales::maskFor (best, scales::Type::major, 0);
-    estimate.minor = bestIsMinor;
-    estimate.tonic = bestIsMinor ? (best + 9) % 12 : best;
-    estimate.confidence = total >= sureSeconds && bestShare >= sureShare && bestShare - runnerUp >= sureLead
-                                  && notesUsed >= sureNotes
-                              ? Confidence::sure
-                              : Confidence::probable;
-    return estimate;
+    Estimate judged;
+    judged.mask = scales::maskFor (best, scales::Type::major, 0);
+    judged.minor = bestIsMinor;
+    judged.tonic = bestIsMinor ? (best + 9) % 12 : best;
+
+    const double lead = bestShare - runnerUp;
+    const bool becomesSure = total >= sureSeconds && notesUsed >= sureNotes && bestShare >= sureShare && lead >= sureLead;
+
+    // Once sure, less is asked to stay so. With the lead still required, no
+    // other scale can take over without the doubt coming back first.
+    const bool staysSure = estimate.confidence == Confidence::sure
+                           && bestShare >= staySureShare && lead >= staySureLead;
+
+    judged.confidence = becomesSure || staysSure ? Confidence::sure : Confidence::probable;
+    return judged;
 }

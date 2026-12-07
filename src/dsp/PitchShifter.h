@@ -59,6 +59,7 @@ private:
     struct Mark
     {
         double position = 0.0; // input time
+        double moved = 0.0;    // how far it was moved, to sit on the pulse, from one cycle after the mark before
         double ratio = 1.0;    // asked for the cycle that starts here
         bool voiced = false;   // that cycle belongs to a note
     };
@@ -71,8 +72,9 @@ private:
         int lagLow = 0, lagHigh = 0; // where the next cycle is looked for, in reduced-rate samples
         int window = 0;              // how much sound is compared
         int energyHalf = 0;
-        std::int64_t end = 0;        // the reduced-rate sample at the mark
-        int length = 0;              // how much of the reduced-rate signal is needed, from end - window
+        double leastEnergy = 0.0;    // of that sound, for it to be a cycle of the voice
+        std::int64_t base = 0;       // the first reduced-rate sample needed: half a window before the mark
+        int length = 0;              // how much of the reduced-rate signal is needed, from there
     };
 
     static constexpr int numMarks = 64; // a power of two

@@ -367,3 +367,112 @@ TEST_CASE ("le temps écouté est le temps passé sur des notes tenues", "[key]"
     // Two seconds, less the moment it takes to call the note steady.
     CHECK (detector.getListenedSeconds() == Approx (1.95f).margin (0.03));
 }
+
+//==============================================================================
+// Once sure
+
+namespace
+{
+/** La mineur, sure by a hair: the Fa that tells Do majeur from Sol majeur
+    holds just over the share of the singing it takes. */
+void singBarelySure (KeyDetector& detector, Singer& singer)
+{
+    singInMinor (singer, 9);
+    singer.sing (57, 1.5);
+
+    REQUIRE (detector.getEstimate().confidence == Confidence::sure);
+    REQUIRE (detector.getEstimate().mask == majorMask (0));
+}
+} // namespace
+
+TEST_CASE ("une fois la gamme sûre, une fausse note ne fait pas douter", "[key]")
+{
+    KeyDetector detector;
+    Singer singer (detector);
+    singBarelySure (detector, singer);
+
+    // A Do♯ held a full second: out of the scale, and of its two neighbours.
+    // It is the very note the scale is there to correct.
+    for (int tenth = 1; tenth <= 10; ++tenth)
+    {
+        singer.sing (61, 0.1);
+
+        INFO ("après " << tenth << " dixièmes de seconde de Do♯");
+        CHECK (detector.getEstimate().confidence == Confidence::sure);
+        CHECK (detector.getEstimate().mask == majorMask (0));
+    }
+}
+
+TEST_CASE ("sûr, mais pas sourd : la note de la gamme voisine fait douter", "[key]")
+{
+    KeyDetector detector;
+    Singer singer (detector);
+    singBarelySure (detector, singer);
+
+    // Fa♯ instead of Fa is Sol majeur. Less of it than of Fa so far: Do
+    // majeur is still the best guess, but no longer one to impose.
+    singer.sing (66, 0.75);
+
+    CHECK (detector.getEstimate().confidence == Confidence::probable);
+    CHECK (detector.getEstimate().mask == majorMask (0));
+}
+
+TEST_CASE ("sûr, mais pas sourd : beaucoup de notes étrangères font douter", "[key]")
+{
+    KeyDetector detector;
+    Singer singer (detector);
+    singBarelySure (detector, singer);
+
+    // The five notes Do majeur does not have, over and over.
+    const std::vector<int> foreign { 1, 3, 6, 8, 10 };
+
+    singer.melody (60, foreign);
+    CHECK (detector.getEstimate().confidence == Confidence::sure); // a second and a half of them: still
+
+    singer.melody (60, foreign);
+    singer.melody (60, foreign);
+
+    CHECK (detector.getEstimate().confidence == Confidence::probable);
+    CHECK (detector.getEstimate().mask == majorMask (0));
+}
+
+TEST_CASE ("sûr, mais pas sourd : des notes d'aucune gamme voisine finissent par faire douter", "[key]")
+{
+    KeyDetector detector;
+    Singer singer (detector);
+    singBarelySure (detector, singer);
+
+    // Do♯, Ré♯, Sol♯: no scale close to Do majeur has them, so none gains
+    // on it. What tells is how much of the singing is now outside it.
+    const std::vector<int> foreign { 1, 3, 8 };
+
+    singer.melody (60, foreign);
+    singer.melody (60, foreign);
+    CHECK (detector.getEstimate().confidence == Confidence::sure); // a second and a half of them: still
+
+    singer.melody (60, foreign);
+    singer.melody (60, foreign);
+
+    CHECK (detector.getEstimate().confidence == Confidence::probable);
+    CHECK (detector.getEstimate().mask == majorMask (0));
+}
+
+TEST_CASE ("un changement de gamme s'entend, et la nouvelle doit faire ses preuves", "[key]")
+{
+    KeyDetector detector;
+    Singer singer (detector);
+    singBarelySure (detector, singer);
+
+    // The song moves to Fa♯ majeur and stays there. What was sung before
+    // and what is sung now first fit some scale in between…
+    singInMajor (singer, 6);
+    CHECK (detector.getEstimate().mask != majorMask (0));
+    CHECK (detector.getEstimate().confidence == Confidence::probable);
+
+    // …then the new one, which has not earned being imposed yet.
+    for (int phrase = 0; phrase < 3; ++phrase)
+        singInMajor (singer, 6);
+
+    CHECK (detector.getEstimate().mask == majorMask (6));
+    CHECK (detector.getEstimate().confidence == Confidence::probable);
+}

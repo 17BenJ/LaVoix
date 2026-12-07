@@ -448,6 +448,11 @@ TEST_CASE ("saut de gain sans clic", "[params]")
         float largestStep = 0.0f;
         bool allFinite = true;
 
+        // The sound starts all at once and comes out one latency later:
+        // that step is its own, not a click of the gain.
+        const int soundStart = processor.getLatencySamples();
+        REQUIRE (soundStart > 0);
+
         for (int ch = 0; ch < 2; ++ch)
         {
             const float* samples = output.getReadPointer (ch);
@@ -456,7 +461,7 @@ TEST_CASE ("saut de gain sans clic", "[params]")
             {
                 allFinite = allFinite && std::isfinite (samples[i]);
 
-                if (i > 0)
+                if (i > soundStart)
                     largestStep = juce::jmax (largestStep, std::abs (samples[i] - samples[i - 1]));
             }
         }

@@ -2,6 +2,7 @@
 #include "dsp/Timing.h"
 #include "dsp/VoiceAnalyzer.h"
 #include "support/Measure.h"
+#include "support/Phrases.h"
 #include "support/VoiceSynth.h"
 #include "TestHelpers.h"
 
@@ -106,6 +107,19 @@ struct Fixed final : PitchShifter::CycleListener
 
     float ratio;
     std::vector<Cycle> cycles;
+};
+
+/** Asks, cycle by cycle, for whatever brings the voice back to one note. */
+struct Flatten final : PitchShifter::CycleListener
+{
+    explicit Flatten (float noteToHold) : held (noteToHold) {}
+
+    float cycleFound (bool voiced, float midiNote, float) noexcept override
+    {
+        return voiced ? semitones ((double) held - midiNote) : 1.0f;
+    }
+
+    float held;
 };
 
 struct Run
@@ -275,6 +289,11 @@ TEST_CASE ("la note sort au rapport demandé, à 2 cents près", "[shifter]")
 
     for (const double hz : { 110.0, 440.0, 880.0 })
         check (hz, 1.0);
+
+    // The lowest notes: two of their cycles nearly fill the 45 ms.
+    for (const double hz : { 58.3, 65.4 })
+        for (const double semitonesAsked : { 1.0, -12.0, 12.0 })
+            check (hz, semitonesAsked);
 }
 
 TEST_CASE ("le rapport est borné entre une octave en dessous et une octave au-dessus", "[shifter]")
@@ -363,6 +382,43 @@ TEST_CASE ("le vibrato ressort avec la même forme, un demi-ton plus haut", "[sh
     REQUIRE (count > 30);
     INFO ("écart : " << std::sqrt (sum / count) << " cents RMS");
     CHECK (std::sqrt (sum / count) <= 6.0);
+}
+
+TEST_CASE ("ramené cycle par cycle à la même note, un vibrato disparaît", "[shifter]")
+{
+    // What the hard correction asks for. The note told for a cycle has to be
+    // the note of that very cycle: told half a cycle early, the faster the
+    // voice moves, the more of its movement is left in the result.
+    for (const double vibratoHz : { 3.0, 5.5, 7.0 })
+    {
+        INFO ("vibrato de 50 cents à " << vibratoHz << " Hz");
+
+        const auto sound = sung ([vibratoHz] (double t)
+                                 { return 57.0 + 0.5 * std::sin (juce::MathConstants<double>::twoPi * vibratoHz * t); },
+                                 1.4);
+        Flatten asked (57.0f);
+        const auto run = shift (sound, sampleRate, &asked);
+        CHECK (run.lateGrains == 0);
+
+        const auto track = trackFrequency (run.shifted.getReadPointer (0) + run.latency + at (0.3), at (0.9), sampleRate,
+                                           220.0, 1024, 128);
+        REQUIRE (track.size() > 200);
+
+        double sum = 0.0, squares = 0.0;
+
+        for (const double hz : track)
+            sum += centsBetween (hz, 220.0);
+
+        const double centre = sum / (double) track.size();
+
+        for (const double hz : track)
+            squares += std::pow (centsBetween (hz, 220.0) - centre, 2.0);
+
+        const double swing = std::sqrt (2.0 * squares / (double) track.size()); // of a sine: its amplitude
+        INFO ("reste : " << swing << " cents autour de " << centre);
+        CHECK (swing <= 3.5); // 7 % of the movement; told half a cycle early: 4 to 8 cents
+        CHECK (std::abs (centre) <= 1.5);
+    }
 }
 
 TEST_CASE ("un bruit n'est pas une note : il ressort inchangé quoi qu'on demande", "[shifter]")
@@ -571,7 +627,47 @@ TEST_CASE ("le retard de 45 ms suffit toujours : aucun grain en retard", "[shift
                 CHECK (identical (run.dry, 0, delayed (sound, run.latency), 0));
             }
         }
+
+        // The lowest notes leave the least room, and how much depends on
+        // where the grains fall between the marks: at every ratio, then.
+        for (const double hz : { 58.3, 59.0, 60.0 })
+        {
+            const auto sound = vowelAt (hz, 0.6, rate);
+
+            for (const float ratio : { 0.5f, 1.0f, 2.0f })
+            {
+                Fixed asked (ratio);
+                const auto run = shift (sound, rate, &asked, timing::deEsserLookaheadSamples (rate));
+
+                INFO ("fréquence " << rate << ", voyelle " << hz << " Hz, rapport " << ratio);
+                CHECK (run.lateGrains == 0);
+                CHECK (asked.voicedCount() > 25);
+            }
+        }
     }
+}
+
+TEST_CASE ("un cycle que le retard ne laisse pas mesurer en entier n'est pas annoncé", "[shifter]")
+{
+    // 41.5 ms of latency and a 62 Hz voice: once two cycles are known, what
+    // is left to wait for stops just short of one cycle further. Better no
+    // note for that cycle than the shorter one that would fit.
+    constexpr double hz = 62.0;
+    Bench bench (sampleRate, 1, 0, 1992);
+    Fixed asked (1.0f);
+    bench.shifter.setListener (&asked);
+    bench.run (vowelAt (hz, 0.6));
+
+    int voiced = 0, wrong = 0;
+
+    for (const auto& cycle : asked.cycles)
+    {
+        voiced += cycle.voiced ? 1 : 0;
+        wrong += cycle.voiced && std::abs (cycle.midiNote - hzToMidi (hz)) > 0.1 ? 1 : 0;
+    }
+
+    CHECK (voiced > 10); // a cycle that follows a shorter step has the room
+    CHECK (wrong == 0);
 }
 
 TEST_CASE ("le compteur de grains en retard compte vraiment", "[shifter]")
@@ -636,4 +732,114 @@ TEST_CASE ("après reset, tout recommence comme au premier jour", "[shifter]")
     CHECK (allFinite (again.shifted));
     CHECK (identical (again.shifted, 0, expected.shifted, 0));
     CHECK (identical (again.dry, 0, expected.dry, 0));
+}
+
+TEST_CASE ("seuls les cycles de la voix sont annoncés, pas ce qui la précède", "[shifter]")
+{
+    // A phrase with silences and "s" between its notes. Just before a note
+    // starts, the analysis already hears it coming while the sound there is
+    // still silence, or the tail of a filter: nothing to take for a cycle,
+    // and no note to hand to the correction.
+    struct Sung { double start, end, midiNote, sway; };
+    const Sung notes[] = { { 0.10, 1.00, 56.65, 0.0 }, { 1.20, 2.10, 60.25, 0.0 }, { 2.35, 3.25, 63.55, 0.0 },
+                           { 3.35, 4.40, 62.30, 0.0 }, { 4.70, 5.90, 56.80, 0.4 } };
+
+    const auto sound = demoPhrase();
+    Fixed asked (1.0f);
+    const auto run = shift (sound, sampleRate, &asked, at (0.005));
+    CHECK (run.lateGrains == 0);
+
+    double time = 0.0;
+    int outside = 0, wrong = 0, voiced = 0;
+
+    for (const auto& cycle : asked.cycles)
+    {
+        if (cycle.voiced)
+        {
+            const Sung* sung = nullptr;
+
+            for (const auto& note : notes)
+                if (time >= note.start - 0.002 && time <= note.end + 0.002)
+                    sung = &note;
+
+            ++voiced;
+
+            if (sung == nullptr)
+            {
+                ++outside;
+                UNSCOPED_INFO ("cycle hors de toute note à " << time << " s : note " << cycle.midiNote);
+            }
+            else if (std::abs ((double) cycle.midiNote - sung->midiNote) > sung->sway + 0.3)
+            {
+                ++wrong;
+                UNSCOPED_INFO ("cycle à " << time << " s : note " << cycle.midiNote << " au lieu de " << sung->midiNote);
+            }
+        }
+
+        time += cycle.seconds;
+    }
+
+    CHECK (outside == 0);
+    CHECK (wrong == 0);
+
+    // And the notes themselves are still followed, nearly from their first cycle.
+    CHECK (voiced > 1150);
+}
+
+namespace
+{
+/** Where a partial is in its cycle around an instant, in degrees: the angle
+    of the sound against a sine of exactly `hz`, over four of its cycles. */
+double phaseOf (const juce::AudioBuffer<float>& x, int centre, double hz)
+{
+    const int half = (int) std::lround (2.0 * sampleRate / hz);
+    double real = 0.0, imaginary = 0.0;
+
+    for (int k = -half; k <= half; ++k)
+    {
+        const double weight = 0.5 + 0.5 * std::cos (juce::MathConstants<double>::pi * k / half);
+        const double angle = juce::MathConstants<double>::twoPi * hz * (centre + k) / sampleRate;
+        real += weight * x.getSample (0, centre + k) * std::cos (angle);
+        imaginary -= weight * x.getSample (0, centre + k) * std::sin (angle);
+    }
+
+    return juce::radiansToDegrees (std::atan2 (imaginary, real));
+}
+} // namespace
+
+TEST_CASE ("un repère recalé sur l'impulsion de la voix ne décale pas le son", "[shifter]")
+{
+    // As a note settles, the marks are moved onto the pulses of its cycles.
+    // Whatever the ratio asked, the cycles that come out must stay evenly
+    // spaced through that: against a sine of the note asked, the sound keeps
+    // its place in the cycle. A grain skipped or laid twice at the wrong
+    // moment shifts it by tens of degrees at once.
+    const double starts[] = { 0.10, 1.20, 2.35, 3.35, 4.70 };
+    const double sung[] = { 56.65, 60.25, 63.55, 62.30, 56.80 };
+    const auto sound = demoPhrase();
+
+    for (const float ratio : { 1.012f, 1.06f, 0.97f })
+    {
+        Fixed asked (ratio);
+        const auto run = shift (sound, sampleRate, &asked);
+        CHECK (run.lateGrains == 0);
+
+        for (int note = 0; note < 5; ++note)
+        {
+            const double hz = midiToHz (sung[note]) * ratio;
+            const int first = at (starts[note] + 0.020) + run.latency;
+            const double reference = phaseOf (run.shifted, first, hz);
+            double widest = 0.0;
+
+            for (int step = 1; step <= 20; ++step)
+            {
+                double away = phaseOf (run.shifted, first + step * at (0.004), hz) - reference;
+                away -= 360.0 * std::round (away / 360.0);
+                widest = juce::jmax (widest, std::abs (away));
+            }
+
+            INFO ("rapport " << ratio << ", note " << note + 1 << " : " << widest << " degrés d'écart");
+            CHECK (widest <= 12.0);
+        }
+    }
 }

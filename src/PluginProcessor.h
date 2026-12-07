@@ -1,16 +1,18 @@
 #pragma once
 
 #include "dsp/LevelMeter.h"
+#include "dsp/SignalPath.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 /** The LaVoix audio processor: owns the signal path and everything a host
     needs to load, play and save the plugin. */
-class LaVoixProcessor final : public juce::AudioProcessor
+class LaVoixProcessor final : public juce::AudioProcessor,
+                              private juce::Timer
 {
 public:
     LaVoixProcessor();
-    ~LaVoixProcessor() override = default;
+    ~LaVoixProcessor() override;
 
     //==========================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -18,6 +20,13 @@ public:
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
     using juce::AudioProcessor::processBlock;
+
+    /** The host's own bypass: the sound passes untouched, as late as usual. */
+    void processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
+    using juce::AudioProcessor::processBlockBypassed;
+
+    /** Forgets the sound in progress (the host jumped elsewhere in the song). */
+    void reset() override;
 
     //==========================================================================
     juce::AudioProcessorEditor* createEditor() override;
@@ -69,6 +78,19 @@ public:
     LevelMeter& getInputMeter() noexcept { return inputMeter; }
     LevelMeter& getOutputMeter() noexcept { return outputMeter; }
 
+    /** The de-esser and the autotune, and what they report to the window. */
+    SignalPath& getSignalPath() noexcept { return signalPath; }
+
+    /** Message thread. Switches the autotune from Écoute to Verrou. With
+        `copyDetected`, the scale heard so far (if any) first becomes the
+        Tonique and Gamme settings: the lock keeps what the plugin found. A
+        choice made by hand (a tonic, a scale, a key of the keyboard) locks
+        without copying. */
+    void lockScale (bool copyDetected);
+
+    /** Any thread. Forgets the scale heard so far; Écoute starts afresh. */
+    void restartListening();
+
 private:
     static constexpr int allNotes = 0xFFF;
     static constexpr int stateVersion = 1;
@@ -77,8 +99,12 @@ private:
 
     using SmoothedGain = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>;
 
-    void applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain,
-                    const std::atomic<float>& decibels) noexcept;
+    void timerCallback() override;
+    void process (juce::AudioBuffer<float>& buffer, bool bypassed) noexcept;
+    void applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain, float target) noexcept;
+    void copyHeardScale();
+    void setPlainValue (const char* parameterID, float value);
+    float plainValue (const char* parameterID) const noexcept;
 
     juce::AudioProcessorValueTreeState state;
     std::atomic<int> customNotes { allNotes };
@@ -89,6 +115,24 @@ private:
     std::atomic<float>* outGainDb = nullptr;
     SmoothedGain inGain, outGain;
     LevelMeter inputMeter, outputMeter;
+
+    SignalPath signalPath;
+
+    // The settings the audio thread reads at every block, looked up once.
+    struct VoiceValues
+    {
+        std::atomic<float> *deEsserOn = nullptr, *deEsserListen = nullptr, *deEsserAmount = nullptr,
+                           *deEsserSoftness = nullptr;
+        std::atomic<float> *tuneOn = nullptr, *tuneSpeed = nullptr, *tuneHumanize = nullptr, *tuneAmount = nullptr,
+                           *tuneLock = nullptr, *tuneKey = nullptr, *tuneScale = nullptr;
+    };
+
+    VoiceValues voice;
+
+    // Whether the lock was on the last time the message thread looked: the
+    // host can engage it too (automation, its own panel), and the scale
+    // heard must be copied all the same.
+    std::atomic<bool> lockSeen { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LaVoixProcessor)
 };

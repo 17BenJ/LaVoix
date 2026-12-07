@@ -12,6 +12,7 @@ namespace
 constexpr double unvoicedSeconds = 0.004;   // between two marks where there is no note
 constexpr double searchRange = 0.12;        // around the cycle length the analysis announced
 constexpr double voicedCorrelation = 0.5;   // two cycles less alike than this are not a note
+constexpr double faintDb = -15.0;           // a cycle this far below the level around it is not one either
 constexpr double energySeconds = 0.0004;    // on each side, when looking for the pulse of a cycle
 constexpr double steerBack = 0.30;          // of a cycle: how far a mark may be moved towards the pulse…
 constexpr double steerAhead = 0.05;         // …in each direction
@@ -55,7 +56,9 @@ void PitchShifter::prepare (double sampleRate, int numChannels, int inputDelaySa
     // A grain reaches one cycle back and one cycle ahead of its mark, and
     // can only be laid down once the cycle ahead has been found and heard:
     // two cycles and the wait for the sound, or one cycle and the wait for
-    // the analysis, must fit in the latency.
+    // the analysis, must fit in the latency. Finding where the cycle ahead
+    // ends takes half a cycle more of the reduced-rate signal, which comes
+    // sooner than the sound; lookUpCycle checks that it fits, cycle by cycle.
     const double forTheSound = 0.5 * (latency - inputDelay - kernelTaps / 2 - 1) - 1.0;
     const double forTheAnalysis = latency - frameWaitSeconds * rate;
     maxSpacing = juce::jmax (1.5 * unvoicedStep, juce::jmin (forTheSound, forTheAnalysis));
@@ -173,7 +176,7 @@ bool PitchShifter::findNextMark (const VoiceAnalyzer& analyzer) noexcept
         pending.known = true;
     }
 
-    if (pending.voiced && analyzer.getNewestDecimatedIndex() < pending.end - pending.window + pending.length - 1)
+    if (pending.voiced && analyzer.getNewestDecimatedIndex() < pending.base + pending.length - 1)
         return false;
 
     double next = from + unvoicedStep;
@@ -204,6 +207,7 @@ bool PitchShifter::findNextMark (const VoiceAnalyzer& analyzer) noexcept
     ++newestMark;
     mark (newestMark) = {};
     mark (newestMark).position = next;
+    mark (newestMark).moved = voiced ? (next - from) - cycleSamples : 0.0;
     pending = {};
     return true;
 }
@@ -222,20 +226,35 @@ void PitchShifter::lookUpCycle (const VoiceAnalyzer& analyzer, double from) noex
     const double period = rate / ((double) frame.frequencyHz * decimation);
     const int longest = (int) std::floor (maxSpacing / ((1.0 + steerAhead) * decimation)) - 1;
 
-    const int lagLow = juce::jmax (kernelTaps / 2, (int) std::floor ((1.0 - searchRange) * period));
-    const int lagHigh = juce::jmin ((int) std::ceil ((1.0 + searchRange) * period), longest);
-
-    if (lagLow > lagHigh)
-        return;
-
+    // One cycle of sound is compared, half of it before the mark and half
+    // after (see followCycle).
     const int window = (int) std::lround (period);
+    const int before = window / 2, after = window - before;
     const int energyHalf = juce::jmax (1, (int) std::lround (energySeconds * rate / decimation));
+
+    // The grain of this mark starts at the mark before, and goes out one
+    // latency after it was heard: what is left of the latency is how far
+    // beyond the mark the sound can be waited for.
+    const double left = from - mark (newestMark - 1).position;
+    const int room = (int) std::floor ((latency - left - analyzer.getDecimatedWait()) / decimation) - 1;
+
+    const int lagLow = juce::jmax (kernelTaps / 2, (int) std::floor ((1.0 - searchRange) * period));
+    const int lagHigh = juce::jmin ((int) std::ceil ((1.0 + searchRange) * period), longest,
+                                    room - after - kernelTaps / 2);
+
+    // A cycle that could not be followed to its end is not followed at all.
+    if (lagLow > lagHigh || lagHigh <= window)
+        return;
 
     // Beyond the mark: the furthest cycle compared, and the furthest place
     // its pulse is looked for.
-    const int reach = juce::jmax (lagHigh + kernelTaps / 2,
+    const int reach = juce::jmax (after + lagHigh + kernelTaps / 2,
                                   (int) std::ceil ((1.0 + steerAhead) * (lagHigh + 1)) + energyHalf + 2);
-    const int length = window + reach + 1;
+    const int length = before + reach + 1;
+
+    // The pulse is looked for less far than the cycle is compared: capping
+    // the lags was enough to stay within the room.
+    jassert (reach <= room);
 
     if ((size_t) length > scratch.size() || (size_t) (lagHigh - lagLow + 3) > correlation.size())
         return;
@@ -245,26 +264,39 @@ void PitchShifter::lookUpCycle (const VoiceAnalyzer& analyzer, double from) noex
     pending.lagHigh = lagHigh;
     pending.window = window;
     pending.energyHalf = energyHalf;
-    pending.end = (std::int64_t) std::llround (from / decimation);
+    pending.base = (std::int64_t) std::llround (from / decimation) - before;
     pending.length = length;
+
+    // The analysis hears a note coming, or going, over 40 ms; at the mark
+    // itself the sound may still be silence, or the dying ring of a filter,
+    // which repeats very well and is no voice.
+    pending.leastEnergy = window * std::pow (10.0, 0.1 * ((double) frame.levelDb + faintDb));
 }
 
 bool PitchShifter::followCycle (const VoiceAnalyzer& analyzer, double from, double& cycleSamples, double& next) noexcept
 {
     const int decimation = analyzer.getDecimation();
     const int window = pending.window;
-    const std::int64_t base = pending.end - window; // scratch[i] is the reduced-rate sample base + i
+    const std::int64_t base = pending.base; // scratch[i] is the reduced-rate sample base + i
     jassert (analyzer.getNewestDecimatedIndex() >= base + pending.length - 1); // all of it has been heard
 
     for (int i = 0; i < pending.length; ++i)
         scratch[(size_t) i] = analyzer.getDecimated (base + i);
 
-    // How much the sound just before the mark looks like the sound `lag`
-    // later: 1 when the two are the same, whatever their level.
+    // How much one cycle of sound, centred on the mark, looks like the sound
+    // `lag` later: 1 when the two are the same, whatever their level. Centred
+    // on the mark, because the best lag is then the length of the very cycle
+    // that starts there, the one the grain of this mark is laid down with.
+    // Measured on the sound before the mark, it would be the length the
+    // voice had half a cycle earlier, and a moving note would keep part of
+    // its movement however hard it is corrected.
     double referenceEnergy = 0.0;
 
     for (int i = 0; i < window; ++i)
         referenceEnergy += (double) scratch[(size_t) i] * scratch[(size_t) i];
+
+    if (referenceEnergy < pending.leastEnergy)
+        return false;
 
     const auto likeness = [this, window, referenceEnergy] (int lag, int phase)
     {
@@ -396,9 +428,15 @@ bool PitchShifter::followCycle (const VoiceAnalyzer& analyzer, double from, doub
 //==============================================================================
 bool PitchShifter::placeNextGrain() noexcept
 {
-    // The grain to lay down is the one of the last mark at or before the spot.
-    while (currentMark < newestMark && mark (currentMark + 1).position <= synthesis)
+    // The grain to lay down is the one of the last mark at or before the
+    // spot. A mark that was moved onto its pulse takes the spot with it:
+    // counted from the marks, the pulses are not where they were, and the
+    // cycles that come out must stay evenly spaced all the same.
+    while (currentMark < newestMark && mark (currentMark + 1).position <= synthesis + mark (currentMark + 1).moved)
+    {
         ++currentMark;
+        synthesis += mark (currentMark).moved;
+    }
 
     if (currentMark >= newestMark)
         return false; // where this cycle ends is not known yet
@@ -468,8 +506,11 @@ bool PitchShifter::placeNextGrain() noexcept
     }
 
     // The next grain goes one cycle further, shortened or stretched by the
-    // ratio asked. At a ratio of 1 it lands exactly on its own mark.
-    double next = after + (synthesis - centre.position) + right * (1.0 / centre.ratio - 1.0);
+    // ratio asked: one cycle of the voice, which is the way to the next mark
+    // less what that mark was moved by. At a ratio of 1 every grain lands
+    // exactly on its own mark.
+    const double cycle = right - mark (currentMark + 1).moved;
+    double next = synthesis + cycle / centre.ratio;
 
     if (! centre.voiced)
     {

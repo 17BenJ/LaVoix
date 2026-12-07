@@ -5,7 +5,11 @@
 /** Identifiers of every automatable parameter.
 
     These strings are stored in saved projects and automation: never rename
-    or reuse one. New parameters are appended, existing ones stay. */
+    or reuse one. New parameters are appended, existing ones stay.
+
+    The same goes for the order of every list of choices (notes, scales,
+    types, divisions): a choice is saved as its rank in the list, and the
+    signal path reads it as such. New choices go at the end. */
 namespace ParamIDs
 {
 // Global

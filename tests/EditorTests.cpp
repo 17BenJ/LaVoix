@@ -865,10 +865,11 @@ TEST_CASE ("les vumètres montent avec le son puis retombent", "[editor]")
     CHECK (input.getLevelDb() <= MeterBar::floorDb);
     CHECK (output.getLevelDb() <= MeterBar::floorDb);
 
-    juce::AudioBuffer<float> loud (2, 512);
+    // A tenth of a second: the sound takes the latency to come out.
+    juce::AudioBuffer<float> loud (2, 4800);
 
     for (int ch = 0; ch < 2; ++ch)
-        juce::FloatVectorOperations::fill (loud.getWritePointer (ch), 0.5f, 512);
+        juce::FloatVectorOperations::fill (loud.getWritePointer (ch), 0.5f, loud.getNumSamples());
 
     // Sound arrives: both bars show it. 0.5 is -6 dB, never more.
     testing::render (processor, loud, 2, { 512 });

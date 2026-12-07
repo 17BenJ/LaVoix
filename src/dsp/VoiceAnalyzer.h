@@ -65,6 +65,10 @@ public:
         of the input: the delay of the filter is already taken out. */
     std::int64_t getNewestDecimatedIndex() const noexcept { return decimatedCount - 1 - filterDelay; }
 
+    /** How many input samples after an instant the reduced-rate signal
+        reaches it, at most. */
+    int getDecimatedWait() const noexcept { return (filterDelay + 2) * decimation; }
+
     /** The reduced-rate signal (below about 4.5 kHz, rumble removed).
         0 outside the 4096 newest samples. */
     float getDecimated (std::int64_t index) const noexcept;

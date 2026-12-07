@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <vector>
@@ -86,6 +87,31 @@ inline juce::AudioBuffer<float> render (juce::AudioProcessor& processor,
     }
 
     return output;
+}
+
+/** The parameter with this identifier; the test stops if there is none. */
+inline juce::RangedAudioParameter& findParam (juce::AudioProcessor& processor, const char* id)
+{
+    for (auto* parameter : processor.getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (parameter))
+            if (ranged->getParameterID() == id)
+                return *ranged;
+
+    jassertfalse;
+    std::abort();
+}
+
+/** Sets a parameter as the host would, to a value in its own unit (%, dB, rank in a list). */
+inline void setParam (juce::AudioProcessor& processor, const char* id, float plainValue)
+{
+    auto& parameter = findParam (processor, id);
+    parameter.setValueNotifyingHost (parameter.convertTo0to1 (plainValue));
+}
+
+inline float getParam (juce::AudioProcessor& processor, const char* id)
+{
+    auto& parameter = findParam (processor, id);
+    return parameter.convertFrom0to1 (parameter.getValue());
 }
 
 inline bool identical (const juce::AudioBuffer<float>& a, int channelA,

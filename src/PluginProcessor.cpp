@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "dsp/Timing.h"
+#include "music/Scales.h"
 #include "params/ParamIDs.h"
 #include "params/ParameterLayout.h"
 
@@ -10,6 +12,21 @@ const juce::Identifier stateVersionProperty { "stateVersion" };
 const juce::Identifier customNotesProperty { "customNotes" };
 const juce::Identifier selectedEffectProperty { "selectedEffect" };
 const juce::Identifier editorWidthProperty { "editorWidth" };
+const juce::Identifier parameterIdProperty { "id" };
+const juce::Identifier parameterValueProperty { "value" };
+
+constexpr float largestSaneSample = 100.0f; // +40 dB: beyond this, an upstream plugin has gone wrong
+constexpr int lockWatchHz = 20;
+
+/** A number a person could have typed: digits, a sign, a decimal point, an exponent. */
+bool isReadableNumber (const juce::String& text)
+{
+    const auto trimmed = text.trim();
+    return trimmed.isNotEmpty()
+        && trimmed.containsOnly ("0123456789.+-eE")
+        && trimmed.containsAnyOf ("0123456789")
+        && std::isfinite (trimmed.getDoubleValue());
+}
 } // namespace
 
 LaVoixProcessor::LaVoixProcessor()
@@ -20,10 +37,35 @@ LaVoixProcessor::LaVoixProcessor()
 {
     inGainDb = state.getRawParameterValue (ParamIDs::inGain);
     outGainDb = state.getRawParameterValue (ParamIDs::outGain);
+
+    voice.deEsserOn = state.getRawParameterValue (ParamIDs::deessOn);
+    voice.deEsserListen = state.getRawParameterValue (ParamIDs::deessListen);
+    voice.deEsserAmount = state.getRawParameterValue (ParamIDs::deessAmount);
+    voice.deEsserSoftness = state.getRawParameterValue (ParamIDs::deessSoft);
+    voice.tuneOn = state.getRawParameterValue (ParamIDs::tuneOn);
+    voice.tuneSpeed = state.getRawParameterValue (ParamIDs::tuneSpeed);
+    voice.tuneHumanize = state.getRawParameterValue (ParamIDs::tuneHuman);
+    voice.tuneAmount = state.getRawParameterValue (ParamIDs::tuneAmount);
+    voice.tuneLock = state.getRawParameterValue (ParamIDs::tuneLock);
+    voice.tuneKey = state.getRawParameterValue (ParamIDs::tuneKey);
+    voice.tuneScale = state.getRawParameterValue (ParamIDs::tuneScale);
+
+    startTimerHz (lockWatchHz);
+}
+
+LaVoixProcessor::~LaVoixProcessor()
+{
+    stopTimer();
 }
 
 void LaVoixProcessor::prepareToPlay (double sampleRate, int)
 {
+    signalPath.prepare (sampleRate, juce::jmax (1, getTotalNumOutputChannels()));
+
+    // The analysis looks at the voice before deciding: the host is told how
+    // late the sound comes out and lines the track up with the others.
+    setLatencySamples (signalPath.getLatencySamples());
+
     // Start exactly on the current setting: no fade when playback begins.
     for (auto* gain : { &inGain, &outGain })
         gain->reset (sampleRate, gainSmoothingSeconds);
@@ -51,35 +93,82 @@ bool LaVoixProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
         && output.size() >= input.size();
 }
 
+void LaVoixProcessor::reset()
+{
+    signalPath.reset();
+    inGain.setCurrentAndTargetValue (inGain.getTargetValue());
+    outGain.setCurrentAndTargetValue (outGain.getTargetValue());
+}
+
 void LaVoixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    process (buffer, false);
+}
+
+void LaVoixProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    process (buffer, true);
+}
+
+void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) noexcept
 {
     juce::ScopedNoDenormals noDenormals;
 
-    const int inputChannels = getTotalNumInputChannels();
-    const int outputChannels = getTotalNumOutputChannels();
+    // Hosts do not always hand over as many channels as the layout says.
+    const int numChannels = juce::jmin (buffer.getNumChannels(), getTotalNumOutputChannels());
+    const int inputChannels = juce::jmin (getTotalNumInputChannels(), numChannels);
     const int numSamples = buffer.getNumSamples();
+
+    if (numChannels <= 0)
+        return;
+
+    // A sample that is not a number, or absurdly loud, would poison every
+    // filter after it for good: it becomes silence.
+    for (int ch = 0; ch < inputChannels; ++ch)
+    {
+        float* samples = buffer.getWritePointer (ch);
+
+        for (int i = 0; i < numSamples; ++i)
+            if (! (std::abs (samples[i]) <= largestSaneSample))
+                samples[i] = 0.0f;
+    }
 
     // A mono voice on a stereo track: the host only fills the first channel.
     if (inputChannels > 0)
-        for (int ch = inputChannels; ch < outputChannels; ++ch)
+        for (int ch = inputChannels; ch < numChannels; ++ch)
             buffer.copyFrom (ch, 0, buffer, 0, 0, numSamples);
 
-    applyGain (buffer, outputChannels, inGain, *inGainDb);
+    applyGain (buffer, numChannels, inGain, bypassed ? 1.0f : juce::Decibels::decibelsToGain (inGainDb->load()));
 
-    for (int ch = 0; ch < outputChannels; ++ch)
+    for (int ch = 0; ch < numChannels; ++ch)
         inputMeter.push (buffer.getReadPointer (ch), numSamples);
 
-    applyGain (buffer, outputChannels, outGain, *outGainDb);
+    SignalPath::Settings settings;
+    settings.deEsserOn = ! bypassed && voice.deEsserOn->load() > 0.5f;
+    settings.deEsserListen = voice.deEsserListen->load() > 0.5f;
+    settings.deEsserAmount = 0.01f * voice.deEsserAmount->load();
+    settings.deEsserSoftness = 0.01f * voice.deEsserSoftness->load();
+    settings.tuneOn = ! bypassed && voice.tuneOn->load() > 0.5f;
+    settings.tuneSpeed = 0.01f * voice.tuneSpeed->load();
+    settings.tuneHumanize = 0.01f * voice.tuneHumanize->load();
+    settings.tuneAmount = 0.01f * voice.tuneAmount->load();
+    settings.scaleLocked = voice.tuneLock->load() > 0.5f;
+    settings.lockedMask = scales::maskFor (juce::roundToInt (voice.tuneKey->load()),
+                                           (scales::Type) juce::roundToInt (voice.tuneScale->load()),
+                                           (scales::Mask) getCustomNotes());
 
-    for (int ch = 0; ch < outputChannels; ++ch)
+    signalPath.process (buffer.getArrayOfWritePointers(), numChannels, numSamples, settings);
+
+    applyGain (buffer, numChannels, outGain, bypassed ? 1.0f : juce::Decibels::decibelsToGain (outGainDb->load()));
+
+    for (int ch = 0; ch < numChannels; ++ch)
         outputMeter.push (buffer.getReadPointer (ch), numSamples);
 }
 
-void LaVoixProcessor::applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain,
-                                 const std::atomic<float>& decibels) noexcept
+void LaVoixProcessor::applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain, float target) noexcept
 {
     const int numSamples = buffer.getNumSamples();
-    gain.setTargetValue (juce::Decibels::decibelsToGain (decibels.load()));
+    gain.setTargetValue (target);
 
     if (gain.isSmoothing())
     {
@@ -97,6 +186,63 @@ void LaVoixProcessor::applyGain (juce::AudioBuffer<float>& buffer, int numChanne
         for (int ch = 0; ch < numChannels; ++ch)
             buffer.applyGain (ch, 0, numSamples, value);
     }
+}
+
+//==============================================================================
+float LaVoixProcessor::plainValue (const char* parameterID) const noexcept
+{
+    return state.getRawParameterValue (parameterID)->load();
+}
+
+void LaVoixProcessor::setPlainValue (const char* parameterID, float value)
+{
+    if (auto* parameter = state.getParameter (parameterID))
+    {
+        const float normalised = parameter->convertTo0to1 (value);
+
+        if (! juce::approximatelyEqual (parameter->getValue(), normalised))
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost (normalised);
+            parameter->endChangeGesture();
+        }
+    }
+}
+
+void LaVoixProcessor::copyHeardScale()
+{
+    const auto heard = signalPath.getKeyEstimate();
+
+    if (heard.confidence == KeyDetector::Confidence::none)
+        return; // nothing heard yet: the settings stay as they are
+
+    setPlainValue (ParamIDs::tuneKey, (float) heard.tonic);
+    setPlainValue (ParamIDs::tuneScale, (float) (int) (heard.minor ? scales::Type::minor : scales::Type::major));
+}
+
+void LaVoixProcessor::lockScale (bool copyDetected)
+{
+    if (copyDetected && plainValue (ParamIDs::tuneLock) <= 0.5f)
+        copyHeardScale();
+
+    lockSeen.store (true);
+    setPlainValue (ParamIDs::tuneLock, 1.0f);
+}
+
+void LaVoixProcessor::restartListening()
+{
+    signalPath.restartListening();
+}
+
+void LaVoixProcessor::timerCallback()
+{
+    // The lock engaged from outside the window: same copy as the button.
+    const bool locked = plainValue (ParamIDs::tuneLock) > 0.5f;
+
+    if (locked && ! lockSeen.load())
+        copyHeardScale();
+
+    lockSeen.store (locked);
 }
 
 void LaVoixProcessor::setCustomNotes (int mask) noexcept
@@ -157,7 +303,24 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
     setSelectedEffect ((int) tree.getProperty (selectedEffectProperty, 0));
     setEditorWidth ((int) tree.getProperty (editorWidthProperty, defaultEditorWidth));
 
+    // A setting that cannot be read (a project edited by hand, a damaged
+    // file) goes back to its default instead of to zero.
+    for (auto child : tree)
+    {
+        if (! child.hasProperty (parameterIdProperty) || ! child.hasProperty (parameterValueProperty))
+            continue;
+
+        if (auto* parameter = state.getParameter (child[parameterIdProperty].toString()))
+            if (! isReadableNumber (child[parameterValueProperty].toString()))
+                child.setProperty (parameterValueProperty, parameter->convertFrom0to1 (parameter->getDefaultValue()), nullptr);
+    }
+
     state.replaceState (tree);
+
+    // A lock that comes with the project keeps the scale saved with it, and
+    // whatever had been heard before belongs to another song.
+    lockSeen.store (plainValue (ParamIDs::tuneLock) > 0.5f);
+    signalPath.restartListening();
 }
 
 // The entry point every plugin format wrapper calls to create the plugin.

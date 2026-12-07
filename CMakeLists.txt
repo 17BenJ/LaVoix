@@ -50,6 +50,7 @@ target_sources(LaVoix PRIVATE
     src/dsp/PitchCorrector.cpp
     src/dsp/PitchDetector.cpp
     src/dsp/PitchShifter.cpp
+    src/dsp/SignalPath.cpp
     src/dsp/VoiceAnalyzer.cpp
     src/music/KeyDetector.cpp
     src/music/Scales.cpp

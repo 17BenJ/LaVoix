@@ -17,7 +17,9 @@ add_executable(lavoix_tests
     ProcessorTests.cpp
     ScalesTests.cpp
     SupportTests.cpp
-    VoiceAnalyzerTests.cpp)
+    VoiceAnalyzerTests.cpp
+    VoiceTests.cpp
+    support/AllocationGuard.cpp)
 
 # The tests reuse the plugin's own compiled code and JUCE build settings,
 # so nothing is compiled twice and the tests see exactly what ships.

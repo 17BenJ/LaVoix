@@ -11,6 +11,10 @@
     less the further it is from a true semitone. The scale is the major
     scale, or its relative minor, that holds the most of that time.
 
+    Being sure takes a lot; once sure of a scale it takes less to stay so,
+    as long as that scale remains the best one: a wrong note is what the
+    scale is there to correct, not a reason to doubt it.
+
     Meant to be fed from the audio thread; nothing here allocates. */
 class KeyDetector
 {
@@ -36,14 +40,17 @@ public:
         anything else when `voiced` is false. */
     void push (bool voiced, float midiNote, float clarity, float seconds) noexcept;
 
-    Estimate getEstimate() const noexcept;
+    Estimate getEstimate() const noexcept { return estimate; }
 
     /** Singing taken into account so far, all notes together. */
     float getListenedSeconds() const noexcept { return (float) total; }
 
 private:
+    Estimate judge() const noexcept;
+
     std::array<double, 12> timeOn {};
     double total = 0.0;
+    Estimate estimate; // as of the last note counted
 
     // The note being held
     bool holding = false;
