@@ -141,6 +141,36 @@ juce::String utf8 (const char* text)
     return juce::String::fromUTF8 (text);
 }
 
+/** The real widget (knob, button or list) the user touches inside a control. */
+template <typename WidgetType>
+WidgetType* widgetIn (juce::Component& control)
+{
+    for (auto* child : control.getChildren())
+        if (auto* widget = dynamic_cast<WidgetType*> (child))
+            return widget;
+
+    return nullptr;
+}
+
+template <typename WidgetType>
+WidgetType& requireWidget (juce::Component& root, const char* paramID)
+{
+    auto* widget = widgetIn<WidgetType> (require<ParamControl> (root, paramID));
+    INFO ("réglage " << paramID);
+    REQUIRE (widget != nullptr);
+    return *widget;
+}
+
+std::vector<float> allValues (LaVoixProcessor& processor)
+{
+    std::vector<float> values;
+
+    for (const char* id : ParamIDs::all)
+        values.push_back (valueOf (processor, id));
+
+    return values;
+}
+
 constexpr int custom = (int) scales::Type::custom;
 constexpr int fa_sharp = 6;
 } // namespace
@@ -355,11 +385,24 @@ TEST_CASE ("clic sur l'interrupteur d'une tuile : l'effet s'allume sans changer 
     auto editor = openEditor (processor);
     REQUIRE (processor.getSelectedEffect() == 0);
 
+    auto& tile = require<juce::Component> (*editor, juce::String ("tile-") + ParamIDs::rvbOn);
     auto& power = require<ParamControl> (*editor, ParamIDs::rvbOn);
-    power.setValueFromUser (1.0f);
+    REQUIRE (tile.isParentOf (&power));
+
+    auto* button = widgetIn<juce::Button> (power);
+    REQUIRE (button != nullptr);
+
+    button->triggerClick();
     pump();
 
     CHECK (valueOf (processor, ParamIDs::rvbOn) == Approx (1.0f));
+    CHECK (button->getToggleState());
+    CHECK (processor.getSelectedEffect() == 0);
+
+    button->triggerClick();
+    pump();
+
+    CHECK (valueOf (processor, ParamIDs::rvbOn) == Approx (0.0f));
     CHECK (processor.getSelectedEffect() == 0);
 }
 
@@ -459,13 +502,40 @@ TEST_CASE ("en Écoute, choisir une tonique verrouille la gamme", "[editor]")
 {
     LaVoixProcessor processor;
     auto editor = openEditor (processor);
-    auto& tonic = require<ChoiceControl> (*editor, ParamIDs::tuneKey);
+    auto& tonic = requireWidget<juce::ComboBox> (*editor, ParamIDs::tuneKey);
+    REQUIRE (valueOf (processor, ParamIDs::tuneLock) == Approx (0.0f));
 
-    tonic.setValueFromUser (9.0f); // La
+    tonic.setSelectedItemIndex (9, juce::sendNotificationSync); // La
     pump();
 
     CHECK (valueOf (processor, ParamIDs::tuneKey) == Approx (9.0f));
     CHECK (valueOf (processor, ParamIDs::tuneLock) == Approx (1.0f));
+}
+
+TEST_CASE ("en Écoute, choisir une gamme verrouille la gamme", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& scale = requireWidget<juce::ComboBox> (*editor, ParamIDs::tuneScale);
+
+    scale.setSelectedItemIndex (5, juce::sendNotificationSync); // Blues
+    pump();
+
+    CHECK (valueOf (processor, ParamIDs::tuneScale) == Approx (5.0f));
+    CHECK (valueOf (processor, ParamIDs::tuneLock) == Approx (1.0f));
+}
+
+TEST_CASE ("une automation de la tonique ne verrouille pas la gamme", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& tonic = requireWidget<juce::ComboBox> (*editor, ParamIDs::tuneKey);
+
+    setValue (processor, ParamIDs::tuneKey, 4.0f); // l'hôte, pas l'utilisateur
+    pump();
+
+    CHECK (tonic.getSelectedItemIndex() == 4);
+    CHECK (valueOf (processor, ParamIDs::tuneLock) == Approx (0.0f));
 }
 
 TEST_CASE ("le clavier et le libellé suivent la gamme verrouillée", "[editor]")
@@ -544,15 +614,128 @@ TEST_CASE ("un contrôle suit son paramètre, et l'inverse", "[editor]")
     LaVoixProcessor processor;
     auto editor = openEditor (processor);
     auto& speed = require<ParamControl> (*editor, ParamIDs::tuneSpeed);
+    auto& knob = requireWidget<juce::Slider> (*editor, ParamIDs::tuneSpeed);
 
     setValue (processor, ParamIDs::tuneSpeed, 80.0f); // automation venue de l'hôte
     pump();
+    CHECK (knob.getValue() == Approx (80.0).margin (0.01));
     CHECK (speed.getValueText() == juce::String ("80 %"));
 
-    speed.setValueFromUser (25.0f);                   // geste de l'utilisateur
+    knob.setValue (25.0, juce::sendNotificationSync); // geste de l'utilisateur
     pump();
     CHECK (valueOf (processor, ParamIDs::tuneSpeed) == Approx (25.0f).margin (0.01));
     CHECK (speed.getValueText() == juce::String ("25 %"));
+}
+
+TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+
+    std::set<juce::String> checked;
+    int withoutStandardWidget = 0;
+
+    for (int effect = 0; effect < numEffects; ++effect)
+    {
+        processor.setSelectedEffect (effect);
+        pump();
+
+        std::vector<ParamControl*> controls;
+        collectControls (*editor, *editor, controls);
+
+        for (auto* control : controls)
+        {
+            const auto id = control->getParamID();
+
+            if (! checked.insert (id).second)
+                continue;
+
+            INFO ("réglage " << id);
+            auto* parameter = processor.getState().getParameter (id);
+            REQUIRE (parameter != nullptr);
+            const auto index = (size_t) std::distance (ParamIDs::all.begin(),
+                                                       std::find_if (ParamIDs::all.begin(), ParamIDs::all.end(),
+                                                                     [&id] (const char* other) { return id == other; }));
+            REQUIRE (index < ParamIDs::all.size());
+
+            // Choosing a tonic or a scale by hand also locks the scale: expected.
+            const auto mayAlsoChange = [&id] (const char* other)
+            {
+                return juce::String (other) == ParamIDs::tuneLock
+                       && (id == ParamIDs::tuneKey || id == ParamIDs::tuneScale);
+            };
+
+            const auto before = allValues (processor);
+            float expected = 0.0f;
+
+            if (auto* slider = widgetIn<juce::Slider> (*control))
+            {
+                // The user turns the knob...
+                const auto range = parameter->getNormalisableRange();
+                expected = range.convertFrom0to1 (before[index] > range.convertFrom0to1 (0.5f) ? 0.2f : 0.8f);
+                slider->setValue ((double) expected, juce::sendNotificationSync);
+                pump (40);
+                CHECK (valueOf (processor, ParamIDs::all[index]) == Approx (expected).margin (0.01));
+
+                // ...then the host moves the parameter.
+                const float fromHost = range.convertFrom0to1 (0.5f);
+                setValue (processor, ParamIDs::all[index], fromHost);
+                pump (40);
+                CHECK (slider->getValue() == Approx ((double) fromHost).margin (0.01));
+                expected = fromHost;
+            }
+            else if (auto* button = widgetIn<juce::Button> (*control))
+            {
+                expected = before[index] > 0.5f ? 0.0f : 1.0f;
+                button->triggerClick();
+                pump (40);
+                CHECK (valueOf (processor, ParamIDs::all[index]) == Approx (expected));
+
+                setValue (processor, ParamIDs::all[index], 1.0f - expected);
+                pump (40);
+                CHECK (button->getToggleState() == (expected < 0.5f));
+                expected = 1.0f - expected;
+            }
+            else if (auto* combo = widgetIn<juce::ComboBox> (*control))
+            {
+                REQUIRE (combo->getNumItems() >= 2);
+                const int last = combo->getNumItems() - 1;
+                const int chosen = juce::roundToInt (before[index]) == last ? 0 : last;
+                combo->setSelectedItemIndex (chosen, juce::sendNotificationSync);
+                pump (40);
+                CHECK (valueOf (processor, ParamIDs::all[index]) == Approx ((float) chosen));
+
+                setValue (processor, ParamIDs::all[index], 1.0f);
+                pump (40);
+                CHECK (combo->getSelectedItemIndex() == 1);
+                expected = 1.0f;
+            }
+            else
+            {
+                ++withoutStandardWidget;
+                continue;
+            }
+
+            // Nothing else moved: no control is wired to a neighbour's parameter.
+            const auto after = allValues (processor);
+
+            for (size_t other = 0; other < after.size(); ++other)
+            {
+                if (other == index || mayAlsoChange (ParamIDs::all[other]))
+                    continue;
+
+                INFO ("autre paramètre : " << ParamIDs::all[other]);
+                CHECK (after[other] == Approx (before[other]).margin (1.0e-6));
+            }
+
+            CHECK (after[index] == Approx (expected).margin (0.01));
+        }
+    }
+
+    // Every parameter has a control; only the Écoute / Verrou switch is
+    // hand-drawn, and it has its own click test.
+    CHECK (checked.size() == ParamIDs::all.size());
+    CHECK (withoutStandardWidget == 1);
 }
 
 TEST_CASE ("les vumètres montent avec le son puis retombent", "[editor]")
