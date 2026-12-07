@@ -45,14 +45,27 @@ target_sources(LaVoix PRIVATE
     src/PluginEditor.cpp
     src/PluginProcessor.cpp
     src/music/Scales.cpp
-    src/params/ParameterLayout.cpp)
+    src/params/ParameterLayout.cpp
+    src/ui/AutotunePanel.cpp
+    src/ui/Controls.cpp
+    src/ui/DeEsserPanel.cpp
+    src/ui/EffectsRack.cpp
+    src/ui/HeaderBar.cpp
+    src/ui/MeterBar.cpp
+    src/ui/ModuleCatalog.cpp
+    src/ui/PitchTrace.cpp
+    src/ui/ScaleKeyboard.cpp
+    src/ui/Theme.cpp)
 
 target_include_directories(LaVoix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 target_compile_definitions(LaVoix PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0)
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    # Lets the tests run JUCE's message loop for a while, so timers and
+    # queued updates fire exactly as they do inside a host.
+    JUCE_MODAL_LOOPS_PERMITTED=1)
 
 target_link_libraries(LaVoix
     PRIVATE
@@ -75,4 +88,12 @@ endif()
 
 if(LAVOIX_BUILD_TESTS)
     add_subdirectory(tests)
+
+    # Renders the plugin window to a PNG from the command line.
+    add_executable(lavoix_snapshot tools/Snapshot.cpp)
+    target_link_libraries(lavoix_snapshot PRIVATE LaVoix)
+    target_include_directories(lavoix_snapshot PRIVATE
+        $<TARGET_PROPERTY:LaVoix,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(lavoix_snapshot PRIVATE
+        $<TARGET_PROPERTY:LaVoix,COMPILE_DEFINITIONS>)
 endif()

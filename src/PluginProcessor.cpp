@@ -8,6 +8,7 @@ namespace
 const juce::Identifier stateType { "LAVOIX" };
 const juce::Identifier stateVersionProperty { "stateVersion" };
 const juce::Identifier customNotesProperty { "customNotes" };
+const juce::Identifier selectedEffectProperty { "selectedEffect" };
 } // namespace
 
 LaVoixProcessor::LaVoixProcessor()
@@ -106,6 +107,11 @@ void LaVoixProcessor::setCustomNotes (int mask) noexcept
         customNotes.store (mask);
 }
 
+void LaVoixProcessor::setSelectedEffect (int index) noexcept
+{
+    selectedEffect.store (juce::jlimit (0, lastEffectIndex, index));
+}
+
 juce::AudioProcessorEditor* LaVoixProcessor::createEditor()
 {
     return new LaVoixEditor (*this);
@@ -116,6 +122,7 @@ void LaVoixProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto tree = state.copyState();
     tree.setProperty (stateVersionProperty, stateVersion, nullptr);
     tree.setProperty (customNotesProperty, getCustomNotes(), nullptr);
+    tree.setProperty (selectedEffectProperty, getSelectedEffect(), nullptr);
 
     if (const auto xml = tree.createXml())
         copyXmlToBinary (*xml, destData);
@@ -140,6 +147,7 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     const int savedNotes = (int) tree.getProperty (customNotesProperty, allNotes) & allNotes;
     customNotes.store (savedNotes != 0 ? savedNotes : allNotes);
+    setSelectedEffect ((int) tree.getProperty (selectedEffectProperty, 0));
 
     state.replaceState (tree);
 }

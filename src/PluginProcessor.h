@@ -49,6 +49,11 @@ public:
     int getCustomNotes() const noexcept { return customNotes.load(); }
     void setCustomNotes (int mask) noexcept;
 
+    /** Which of the ten effects has its settings shown in the window (0-9).
+        Saved with the project so the window reopens as it was left. */
+    int getSelectedEffect() const noexcept { return selectedEffect.load(); }
+    void setSelectedEffect (int index) noexcept;
+
     /** Peak levels for the window: input after the input gain, output after
         the output gain, across all channels. */
     LevelMeter& getInputMeter() noexcept { return inputMeter; }
@@ -57,6 +62,7 @@ public:
 private:
     static constexpr int allNotes = 0xFFF;
     static constexpr int stateVersion = 1;
+    static constexpr int lastEffectIndex = 9;
     static constexpr double gainSmoothingSeconds = 0.02;
 
     using SmoothedGain = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>;
@@ -66,6 +72,7 @@ private:
 
     juce::AudioProcessorValueTreeState state;
     std::atomic<int> customNotes { allNotes };
+    std::atomic<int> selectedEffect { 0 };
 
     std::atomic<float>* inGainDb = nullptr;
     std::atomic<float>* outGainDb = nullptr;
