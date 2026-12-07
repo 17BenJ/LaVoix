@@ -657,10 +657,13 @@ TEST_CASE ("aucune allocation de mémoire pendant le traitement", "[voice]")
         CHECK (allocations == 0);
     }
 
-    // The guard itself sees what it should.
+    // The guard itself sees what it should. Asked for directly: a compiler
+    // may drop a `new` whose result is never used, and the guard would then
+    // rightly count nothing.
     const AllocationGuard guard;
-    const auto probe = std::make_unique<int> (3);
+    void* const probe = ::operator new (16);
     CHECK (guard.getCount() == 1);
+    ::operator delete (probe);
 }
 
 TEST_CASE ("bypass de l'hôte : le son passe intact, au même retard", "[voice]")
