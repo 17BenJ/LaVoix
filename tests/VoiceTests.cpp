@@ -744,31 +744,51 @@ TEST_CASE ("stéréo en opposition de phase : le son ressort intact", "[voice]")
     CHECK (maxDifferenceDb (out, expected, 0, length) <= -80.0);
 }
 
-TEST_CASE ("des réglages bousculés à chaque bloc ne font pas de clic", "[voice]")
+TEST_CASE ("des réglages bousculés ne font pas de clic", "[voice]")
 {
-    const auto sound = held (57.0, 1.0);
-
-    Plugin plugin (sampleRate, 1, 1, 64);
-    const auto out = plugin.play (sound, { 64 }, [&plugin] (int block)
+    // A note sung 38 cents flat, hard-tune: the corrected sound and the
+    // plain one differ, so switching between them carelessly would show.
+    auto sound = held (56.62, 2.0);
+    sound.applyGainRamp (0, at (0.02), 0.0f, 1.0f); // no step of its own at the start
+    const auto largestStepOf = [] (const juce::AudioBuffer<float>& buffer)
     {
-        const float flip = block % 2 == 0 ? 1.0f : 0.0f;
-        plugin.set (ParamIDs::deessOn, flip);
-        plugin.set (ParamIDs::tuneOn, 1.0f - flip);
-        plugin.set (ParamIDs::deessListen, block % 3 == 0 ? 1.0f : 0.0f);
-        plugin.set (ParamIDs::tuneLock, block % 5 < 3 ? 1.0f : 0.0f);
-        plugin.set (ParamIDs::tuneKey, (float) (block % 12));
-    });
+        float largest = 0.0f;
 
-    REQUIRE (allFinite (out));
+        for (int i = 1; i < buffer.getNumSamples(); ++i)
+            largest = juce::jmax (largest, std::abs (buffer.getSample (0, i) - buffer.getSample (0, i - 1)));
 
-    float largestStep = 0.0f;
+        return largest;
+    };
 
-    for (int i = 1; i < out.getNumSamples(); ++i)
-        largestStep = juce::jmax (largestStep, std::abs (out.getSample (0, i) - out.getSample (0, i - 1)));
+    const float ownStep = largestStepOf (sound);
 
-    INFO ("plus grand saut : " << largestStep);
-    CHECK (largestStep <= 0.25f);
-    CHECK (out.getMagnitude (0, at (0.3), at (0.6)) > 0.05f);
+    // Everything switched every 1.3 ms, every 5 ms, every 20 ms, every 50 ms.
+    for (const int blocksPerTurn : { 1, 4, 15, 37 })
+    {
+        Plugin plugin (sampleRate, 1, 1, 64);
+        plugin.set (ParamIDs::tuneSpeed, 100.0f);
+        plugin.set (ParamIDs::tuneHuman, 0.0f);
+
+        const auto out = plugin.play (sound, { 64 }, [&plugin, blocksPerTurn] (int block)
+        {
+            const int turn = block / blocksPerTurn;
+            const float flip = turn % 2 == 0 ? 1.0f : 0.0f;
+            plugin.set (ParamIDs::deessOn, flip);
+            plugin.set (ParamIDs::tuneOn, 1.0f - flip);
+            plugin.set (ParamIDs::deessListen, turn % 3 == 0 ? 1.0f : 0.0f);
+            plugin.set (ParamIDs::tuneLock, turn % 5 < 3 ? 1.0f : 0.0f);
+            plugin.set (ParamIDs::tuneKey, (float) (turn % 12));
+        });
+
+        REQUIRE (allFinite (out));
+
+        // A click is a step the voice itself never takes.
+        const float largestStep = largestStepOf (out);
+        INFO ("toutes les " << blocksPerTurn * 64 / 48.0 << " ms : plus grand saut " << largestStep
+              << ", celui de la voix " << ownStep);
+        CHECK (largestStep <= 1.5f * ownStep);
+        CHECK (out.getMagnitude (0, at (0.3), at (1.5)) > 0.05f);
+    }
 }
 
 TEST_CASE ("changement de fréquence d'échantillonnage et reset : rien ne reste de l'ancien son", "[voice]")

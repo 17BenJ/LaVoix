@@ -1,3 +1,4 @@
+#include "dsp/PitchCorrector.h"
 #include "dsp/PitchShifter.h"
 #include "dsp/Timing.h"
 #include "dsp/VoiceAnalyzer.h"
@@ -697,18 +698,48 @@ TEST_CASE ("le compteur de grains en retard compte vraiment", "[shifter]")
 
 TEST_CASE ("une voix irrégulière reste une voix", "[shifter]")
 {
-    // Cycles 15 % longer or shorter at random: a creaky voice.
-    const auto sound = synthPulses (sampleRate, at (1.0), 110.0, 0.15, 5u);
-    Fixed asked (1.06f);
-    const auto run = shift (sound, sampleRate, &asked);
+    // Cycles longer or shorter at random: from a slightly rough voice (3 %)
+    // to a creaky one (15 %), on three notes, three draws of each. The
+    // rougher and the lower the voice, the fewer cycles can be followed;
+    // `followed` is the least share of the time that must be (measured, less
+    // a margin). What is not followed passes unshifted.
+    struct Voice { double hz, jitter, followed; };
+    const Voice voices[] = { { 110.0, 0.03, 0.95 }, { 220.0, 0.03, 0.95 }, { 330.0, 0.03, 0.95 },
+                             { 110.0, 0.05, 0.60 }, { 220.0, 0.05, 0.90 }, { 330.0, 0.05, 0.90 },
+                             { 110.0, 0.10, 0.30 }, { 220.0, 0.10, 0.75 }, { 330.0, 0.10, 0.90 },
+                             { 110.0, 0.15, 0.15 }, { 220.0, 0.15, 0.25 }, { 330.0, 0.15, 0.85 } };
 
-    CHECK (allFinite (run.shifted));
-    CHECK (run.lateGrains == 0);
+    for (const auto& voice : voices)
+    {
+        for (const juce::uint32 seed : { 5u, 6u, 7u })
+        {
+            INFO (voice.hz << " Hz, cycles irréguliers de " << voice.jitter * 100.0 << " %, tirage " << seed);
+            const auto sound = synthPulses (sampleRate, at (1.0), voice.hz, voice.jitter, seed);
+            Fixed asked (1.06f);
+            const auto run = shift (sound, sampleRate, &asked);
 
-    const double levelIn = levelDb (sound.getReadPointer (0) + at (0.2), at (0.7));
-    const double levelOut = levelDb (run.shifted.getReadPointer (0) + at (0.2) + run.latency, at (0.7));
-    INFO ("niveau : " << levelIn << " dB en entrée, " << levelOut << " dB en sortie");
-    CHECK (std::abs (levelOut - levelIn) <= 3.0);
+            CHECK (allFinite (run.shifted));
+            CHECK (run.lateGrains == 0);
+
+            double followed = 0.0, all = 0.0;
+
+            for (const auto& cycle : asked.cycles)
+            {
+                all += (double) cycle.seconds;
+                followed += cycle.voiced ? (double) cycle.seconds : 0.0;
+            }
+
+            INFO ("suivi " << 100.0 * followed / all << " % du temps");
+            CHECK (followed >= voice.followed * all);
+
+            // Neither louder nor quieter for it, and no stray peak.
+            const double levelIn = levelDb (sound.getReadPointer (0) + at (0.2), at (0.7));
+            const double levelOut = levelDb (run.shifted.getReadPointer (0) + at (0.2) + run.latency, at (0.7));
+            INFO ("niveau : " << levelIn << " dB en entrée, " << levelOut << " dB en sortie");
+            CHECK (std::abs (levelOut - levelIn) <= 2.0);
+            CHECK (run.shifted.getMagnitude (0, 0, run.shifted.getNumSamples()) <= 1.5f * 0.25f);
+        }
+    }
 }
 
 TEST_CASE ("après reset, tout recommence comme au premier jour", "[shifter]")
@@ -841,5 +872,161 @@ TEST_CASE ("un repère recalé sur l'impulsion de la voix ne décale pas le son"
             INFO ("rapport " << ratio << ", note " << note + 1 << " : " << widest << " degrés d'écart");
             CHECK (widest <= 12.0);
         }
+    }
+}
+
+namespace
+{
+/** The corrector on the end of the shifter, as in the plugin, keeping what
+    each cycle of the voice was told. */
+struct Tuned final : PitchShifter::CycleListener
+{
+    struct Told
+    {
+        double seconds; // since the start of the sound
+        bool voiced;
+        float measured, correction, target;
+    };
+
+    Tuned (float speed, float humanize, scales::Mask mask)
+    {
+        PitchCorrector::Settings settings;
+        settings.speed = speed;
+        settings.humanize = humanize;
+        settings.mask = mask;
+        corrector.setSettings (settings);
+        told.reserve (1 << 16);
+    }
+
+    float cycleFound (bool voiced, float midiNote, float seconds) noexcept override
+    {
+        const float correction = corrector.process (voiced, midiNote, seconds);
+        told.push_back ({ time, voiced, midiNote, correction, corrector.getTargetNote() });
+        time += (double) seconds;
+        return semitones ((double) correction);
+    }
+
+    /** The cycles of the note that starts at `from`, up to `to`. */
+    std::vector<Told> noteFrom (double from, double to) const
+    {
+        std::vector<Told> note;
+
+        for (const auto& cycle : told)
+            if (cycle.voiced && cycle.seconds >= from - 0.005 && cycle.seconds < to)
+                note.push_back (cycle);
+
+        return note;
+    }
+
+    PitchCorrector corrector;
+    std::vector<Told> told;
+    double time = 0.0;
+};
+
+/** A note attacked at once, no fade: silence, then glottal pulses through
+    the resonances of "a" from the very first cycle. */
+juce::AudioBuffer<float> attacked (double silenceSeconds, double midiNote, double seconds)
+{
+    const auto voice = synthPulses (sampleRate, at (seconds), midiToHz (midiNote), 0.0, 3u);
+    juce::AudioBuffer<float> buffer (1, at (silenceSeconds) + at (seconds));
+    buffer.clear();
+    buffer.copyFrom (0, at (silenceSeconds), voice, 0, 0, at (seconds));
+    return buffer;
+}
+} // namespace
+
+TEST_CASE ("une note attaquée franchement est visée juste dès ses premiers instants", "[shifter][corrector]")
+{
+    // Sung a quarter of a semitone flat, hard-tune, any note allowed. The
+    // first cycles of a note are the hardest to measure. At worst one is
+    // sent half a semitone the wrong way (0.75 from the right note, with
+    // the quarter sung flat), never further; and 15 ms in, the right note
+    // is the one played.
+    for (const int right : { 45, 48, 57, 60, 64, 67, 69, 72, 76, 79, 84 })
+    {
+        INFO ("note visée : " << right);
+        const double sungNote = right - 0.25;
+        Tuned tuned (1.0f, 0.0f, scales::allNotes);
+        const auto run = shift (attacked (0.2, sungNote, 0.4), sampleRate, &tuned);
+        CHECK (run.lateGrains == 0);
+
+        const auto note = tuned.noteFrom (0.2, 0.5);
+        REQUIRE (note.size() > 30);
+        const double start = note.front().seconds;
+        CHECK (start <= 0.2 + 0.012);
+
+        float worstEarly = 0.0f, worstLate = 0.0f;
+
+        for (const auto& cycle : note)
+        {
+            const float off = std::abs ((float) sungNote + cycle.correction - (float) right);
+
+            if (cycle.seconds < start + 0.015)
+                worstEarly = juce::jmax (worstEarly, off);
+            else
+            {
+                worstLate = juce::jmax (worstLate, off);
+                CHECK (cycle.target == Approx ((float) right));
+            }
+        }
+
+        INFO ("au pire " << worstEarly << " demi-ton dans les 15 premières ms, " << worstLate << " ensuite");
+        CHECK (worstEarly <= 0.75f);
+        CHECK (worstLate <= 0.05f);
+    }
+}
+
+TEST_CASE ("après une consonne brève, la note suivante n'est pas tirée vers la précédente", "[shifter][corrector]")
+{
+    // La grave, 30 ms without voice, then Mi two octaves up, a tenth of a
+    // semitone sharp. In La mineur.
+    const auto low = synthPulses (sampleRate, at (0.5), midiToHz (45.0), 0.0, 3u);
+    const auto high = synthPulses (sampleRate, at (0.5), midiToHz (64.1), 0.0, 4u);
+    juce::AudioBuffer<float> phrase (1, at (1.03));
+    phrase.clear();
+    phrase.copyFrom (0, 0, low, 0, 0, at (0.5));
+    phrase.copyFrom (0, at (0.53), high, 0, 0, at (0.5));
+
+    const auto laMineur = scales::maskFor (9, scales::Type::minor, 0);
+
+    SECTION ("hard-tune")
+    {
+        Tuned tuned (1.0f, 0.0f, laMineur);
+        const auto run = shift (phrase, sampleRate, &tuned);
+        CHECK (run.lateGrains == 0);
+
+        const auto note = tuned.noteFrom (0.53, 0.9);
+        REQUIRE (note.size() > 60);
+        float worstEarly = 0.0f, worstLate = 0.0f;
+
+        for (const auto& cycle : note)
+        {
+            const float off = std::abs (64.1f + cycle.correction - 64.0f);
+            (cycle.seconds < note.front().seconds + 0.015 ? worstEarly : worstLate)
+                = juce::jmax (cycle.seconds < note.front().seconds + 0.015 ? worstEarly : worstLate, off);
+        }
+
+        INFO ("au pire " << worstEarly << " demi-ton dans les 15 premières ms, " << worstLate << " ensuite");
+        CHECK (worstEarly <= 0.6f);
+        CHECK (worstLate <= 0.05f);
+    }
+
+    SECTION ("réglages d'origine")
+    {
+        Tuned tuned (0.5f, 0.5f, laMineur);
+        shift (phrase, sampleRate, &tuned);
+
+        float lowest = 0.0f, highest = 0.0f;
+
+        for (const auto& cycle : tuned.noteFrom (0.53, 0.9))
+        {
+            lowest = juce::jmin (lowest, cycle.correction);
+            highest = juce::jmax (highest, cycle.correction);
+        }
+
+        // A tenth of a semitone sharp: nothing but a gentle pull down.
+        INFO ("corrections de " << lowest << " à " << highest << " demi-ton");
+        CHECK (lowest >= -0.2f);
+        CHECK (highest <= 0.05f);
     }
 }
