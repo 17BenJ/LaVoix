@@ -9,6 +9,7 @@ add_executable(lavoix_tests
     EditorTests.cpp
     LevelMeterTests.cpp
     ParameterTests.cpp
+    PitchDetectorTests.cpp
     ProcessorTests.cpp
     ScalesTests.cpp
     SupportTests.cpp)
