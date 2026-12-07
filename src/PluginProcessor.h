@@ -54,6 +54,16 @@ public:
     int getSelectedEffect() const noexcept { return selectedEffect.load(); }
     void setSelectedEffect (int index) noexcept;
 
+    /** The width the user last gave the window, in pixels (720-1440; the
+        height follows from the fixed 16:10 shape). Saved with the project so
+        the window reopens at the size it was left. */
+    int getEditorWidth() const noexcept { return editorWidth.load(); }
+    void setEditorWidth (int width) noexcept;
+
+    static constexpr int defaultEditorWidth = 960;
+    static constexpr int minEditorWidth = 720;
+    static constexpr int maxEditorWidth = 1440;
+
     /** Peak levels for the window: input after the input gain, output after
         the output gain, across all channels. */
     LevelMeter& getInputMeter() noexcept { return inputMeter; }
@@ -73,6 +83,7 @@ private:
     juce::AudioProcessorValueTreeState state;
     std::atomic<int> customNotes { allNotes };
     std::atomic<int> selectedEffect { 0 };
+    std::atomic<int> editorWidth { defaultEditorWidth };
 
     std::atomic<float>* inGainDb = nullptr;
     std::atomic<float>* outGainDb = nullptr;

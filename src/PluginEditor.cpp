@@ -7,6 +7,12 @@ constexpr int middleHeight = 300;
 constexpr int deEsserWidth = 240;
 constexpr int gap = 6; // each panel is inset by this much inside its cell
 constexpr int refreshRateHz = 30;
+
+/** The window keeps the proportions of the design surface. */
+constexpr int heightFor (int width)
+{
+    return width * theme::designHeight / theme::designWidth;
+}
 } // namespace
 
 LaVoixEditor::LaVoixEditor (LaVoixProcessor& ownerToUse)
@@ -36,9 +42,14 @@ LaVoixEditor::LaVoixEditor (LaVoixProcessor& ownerToUse)
 
     setResizable (true, true);
     getConstrainer()->setFixedAspectRatio ((double) theme::designWidth / (double) theme::designHeight);
-    setResizeLimits (theme::designWidth * 3 / 4, theme::designHeight * 3 / 4,
-                     theme::designWidth * 3 / 2, theme::designHeight * 3 / 2);
-    setSize (theme::designWidth, theme::designHeight);
+    setResizeLimits (LaVoixProcessor::minEditorWidth, heightFor (LaVoixProcessor::minEditorWidth),
+                     LaVoixProcessor::maxEditorWidth, heightFor (LaVoixProcessor::maxEditorWidth));
+
+    // Reopen at the size the window was left at. Only sizes set from here on
+    // are remembered: applying the limits above already resized the window once.
+    const int width = owner.getEditorWidth();
+    setSize (width, heightFor (width));
+    rememberSize = true;
 
     refresh();
     lastTickMs = juce::Time::getMillisecondCounterHiRes();
@@ -61,6 +72,9 @@ void LaVoixEditor::resized()
     const float scale = (float) getWidth() / (float) theme::designWidth;
     surface.setTransform (juce::AffineTransform::scale (scale));
     surface.setBounds (0, 0, theme::designWidth, theme::designHeight);
+
+    if (rememberSize)
+        owner.setEditorWidth (getWidth());
 }
 
 void LaVoixEditor::refresh()

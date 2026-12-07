@@ -248,6 +248,63 @@ TEST_CASE ("la fenêtre se redimensionne de 720 × 450 à 1440 × 900 en 16:10",
     CHECK (limits->getFixedAspectRatio() == Approx (1.6));
 }
 
+TEST_CASE ("la fenêtre retrouve sa taille à la réouverture", "[editor]")
+{
+    LaVoixProcessor processor;
+
+    {
+        auto editor = openEditor (processor);
+        editor->setSize (1200, 750);
+        pump();
+    }
+
+    auto reopened = openEditor (processor);
+    CHECK (reopened->getWidth() == 1200);
+    CHECK (reopened->getHeight() == 750);
+}
+
+TEST_CASE ("la taille de la fenêtre est enregistrée avec le projet", "[editor]")
+{
+    LaVoixProcessor saved;
+
+    {
+        auto editor = openEditor (saved);
+        editor->setSize (1120, 700);
+        pump();
+    }
+
+    juce::MemoryBlock block;
+    saved.getStateInformation (block);
+
+    LaVoixProcessor restored;
+    restored.setStateInformation (block.getData(), (int) block.getSize());
+
+    auto editor = openEditor (restored);
+    CHECK (editor->getWidth() == 1120);
+    CHECK (editor->getHeight() == 700);
+}
+
+TEST_CASE ("une taille de fenêtre aberrante est ramenée dans les limites", "[editor]")
+{
+    LaVoixProcessor processor;
+
+    SECTION ("trop grande")
+    {
+        processor.setEditorWidth (50000);
+        auto editor = openEditor (processor);
+        CHECK (editor->getWidth() == 1440);
+        CHECK (editor->getHeight() == 900);
+    }
+
+    SECTION ("trop petite, voire négative")
+    {
+        processor.setEditorWidth (-3);
+        auto editor = openEditor (processor);
+        CHECK (editor->getWidth() == 720);
+        CHECK (editor->getHeight() == 450);
+    }
+}
+
 TEST_CASE ("le contenu suit la taille de la fenêtre", "[editor]")
 {
     LaVoixProcessor processor;

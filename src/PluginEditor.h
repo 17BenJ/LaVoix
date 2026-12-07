@@ -36,5 +36,7 @@ private:
 
     double lastTickMs = 0.0;
 
+    bool rememberSize = false;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LaVoixEditor)
 };
