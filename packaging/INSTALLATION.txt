@@ -10,9 +10,8 @@ LaVoix s'installe et s'ouvre bien dans Ableton Live.
 macOS
 -----
 
-1. Décompresse l'archive téléchargée (double-clic). Tu dois avoir un dossier
-   « LaVoix-macOS » dans Téléchargements. S'il en existe déjà un plus ancien,
-   supprime-le d'abord pour que le nouveau porte bien ce nom.
+1. Décompresse l'archive téléchargée (double-clic). Un dossier
+   « LaVoix-macOS » apparaît dans Téléchargements.
 
 2. Ferme Ableton Live.
 
@@ -21,15 +20,24 @@ macOS
 4. Copie la ligne ci-dessous en entier, colle-la dans le Terminal et appuie
    sur Entrée :
 
-cd ~/Downloads/LaVoix-macOS && mkdir -p ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins/Components && rm -rf ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component && cp -R LaVoix.vst3 ~/Library/Audio/Plug-Ins/VST3/ && cp -R LaVoix.component ~/Library/Audio/Plug-Ins/Components/ && { xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component; killall -9 AudioComponentRegistrar 2>/dev/null; echo "LaVoix est installé"; }
+cd "$(ls -dt ~/Downloads/LaVoix-macOS*/ | head -1)" && [ -d LaVoix.vst3 ] && [ -d LaVoix.component ] && mkdir -p ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins/Components && rm -rf ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component && cp -R LaVoix.vst3 ~/Library/Audio/Plug-Ins/VST3/ && cp -R LaVoix.component ~/Library/Audio/Plug-Ins/Components/ && { xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component; killall -9 AudioComponentRegistrar 2>/dev/null; cd ~; rm -rf ~/Downloads/LaVoix-macOS*/; echo "LaVoix est installé"; } || echo "LaVoix n'a PAS été installé : dossier LaVoix-macOS introuvable ou incomplet dans Téléchargements"
+
+   Si macOS demande d'autoriser Terminal à accéder au dossier
+   Téléchargements, accepte.
 
 5. Le Terminal répond « LaVoix est installé ». Tu peux le fermer.
 
+   S'il répond autre chose, rien n'a été modifié : vérifie que l'archive est
+   bien décompressée dans Téléchargements, puis recommence. Si ça ne marche
+   toujours pas, copie ce que le Terminal affiche et envoie-le.
+
 Pourquoi passer par le Terminal ? LaVoix n'est pas enregistré auprès d'Apple
 (il faudrait un compte développeur payant). Sans cette ligne, macOS bloquerait
-le plugin à l'ouverture. Elle fait trois choses : elle retire l'ancienne
+le plugin à l'ouverture. Elle fait quatre choses : elle retire l'ancienne
 version s'il y en a une, elle copie les deux fichiers du plugin au bon
-endroit, et elle lève le blocage de macOS — pour LaVoix uniquement.
+endroit, elle lève le blocage de macOS — pour LaVoix uniquement — et elle
+supprime de Téléchargements le dossier décompressé, devenu inutile (l'archive
+.zip, elle, reste).
 
 
 Windows
@@ -64,13 +72,17 @@ Ce qu'il faut voir à cette étape : la fenêtre s'ouvre, tous les réglages
 s'affichent nettement, les deux vumètres en haut à droite bougent quand la
 piste joue, et la fenêtre s'agrandit en tirant son coin inférieur droit.
 
+Quelle version ai-je ? En haut de la fenêtre, à côté du nom, un petit code
+(par exemple « 69cb308 ») identifie la fabrication. Le même code figure sur
+la page de téléchargement : s'ils sont identiques, tu as bien la dernière.
+
 
 Mettre à jour
 -------------
 
 Télécharge la nouvelle archive et refais exactement la même manipulation :
 la nouvelle version remplace l'ancienne. Tes projets Ableton gardent leurs
-réglages.
+réglages. Vérifie ensuite le code de fabrication en haut de la fenêtre.
 
 
 Pendant l'enregistrement

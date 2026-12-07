@@ -42,6 +42,7 @@ juce_add_plugin(LaVoix
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
 target_sources(LaVoix PRIVATE
+    src/BuildInfo.cpp
     src/PluginEditor.cpp
     src/PluginProcessor.cpp
     src/music/Scales.cpp
@@ -58,6 +59,27 @@ target_sources(LaVoix PRIVATE
     src/ui/Theme.cpp)
 
 target_include_directories(LaVoix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# A short code naming the commit a build was made from, shown in the window so
+# that one build can be told from the next. Read when CMake configures.
+set(LAVOIX_BUILD_ID "local")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short=7 HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE LAVOIX_GIT_ID
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE LAVOIX_GIT_RESULT)
+    if(LAVOIX_GIT_RESULT EQUAL 0 AND LAVOIX_GIT_ID)
+        set(LAVOIX_BUILD_ID "${LAVOIX_GIT_ID}")
+    endif()
+endif()
+message(STATUS "LaVoix build id: ${LAVOIX_BUILD_ID}")
+# Only this file sees the code, so a new commit recompiles one file, not all.
+set_source_files_properties(src/BuildInfo.cpp PROPERTIES
+    COMPILE_DEFINITIONS "LAVOIX_BUILD_ID=\"${LAVOIX_BUILD_ID}\"")
 
 target_compile_definitions(LaVoix PUBLIC
     JUCE_WEB_BROWSER=0

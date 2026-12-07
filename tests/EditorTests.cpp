@@ -1,3 +1,4 @@
+#include "BuildInfo.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "TestHelpers.h"
@@ -896,4 +897,21 @@ TEST_CASE ("aucun texte de la fenêtre n'est mal décodé", "[editor]")
             CHECK_FALSE (looksMisdecoded (text));
         }
     }
+}
+
+TEST_CASE ("l'en-tête affiche le code de fabrication", "[editor]")
+{
+    const juce::String code (buildInfo::id());
+    REQUIRE (code.isNotEmpty());
+
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& label = require<juce::Label> (*editor, "buildId");
+
+    CHECK (label.getText() == "fabrication " + code);
+    CHECK (visibleWithin (*editor, label));
+
+    // Fully shown, and clear of the input gain to its right.
+    CHECK (label.getWidth() >= juce::GlyphArrangement::getStringWidthInt (label.getFont(), label.getText()));
+    CHECK (label.getRight() <= require<ParamControl> (*editor, ParamIDs::inGain).getX());
 }

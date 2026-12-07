@@ -3,8 +3,8 @@
 #include "Controls.h"
 #include "MeterBar.h"
 
-/** The top strip: plugin name, stage notice, input and output gains with
-    their level bars. */
+/** The top strip: plugin name, stage notice, build code, input and output
+    gains with their level bars. */
 class HeaderBar final : public juce::Component
 {
 public:
@@ -17,6 +17,11 @@ public:
     void resized() override;
 
 private:
+    juce::Rectangle<int> getNoticeBounds() const;
+
+    const juce::String notice;
+    const int noticeWidth;
+    juce::Label buildLabel;
     Knob inputGain, outputGain;
     MeterBar inputMeter, outputMeter;
 };

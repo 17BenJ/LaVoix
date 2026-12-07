@@ -29,18 +29,20 @@ La dernière version fabriquée est toujours ici : **[LaVoix — dernière fabri
 
 ### macOS
 
-1. Décompresse l'archive (double-clic). Tu dois avoir un dossier `LaVoix-macOS` dans Téléchargements. S'il en existe déjà un plus ancien, supprime-le d'abord.
+1. Décompresse l'archive (double-clic). Un dossier `LaVoix-macOS` apparaît dans Téléchargements.
 2. Ferme Ableton Live.
 3. Ouvre l'application Terminal (Cmd + Espace, tape « Terminal », Entrée).
 4. Copie ce bloc en entier, colle-le dans le Terminal et appuie sur Entrée :
 
 ```bash
-cd ~/Downloads/LaVoix-macOS && mkdir -p ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins/Components && rm -rf ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component && cp -R LaVoix.vst3 ~/Library/Audio/Plug-Ins/VST3/ && cp -R LaVoix.component ~/Library/Audio/Plug-Ins/Components/ && { xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component; killall -9 AudioComponentRegistrar 2>/dev/null; echo "LaVoix est installé"; }
+cd "$(ls -dt ~/Downloads/LaVoix-macOS*/ | head -1)" && [ -d LaVoix.vst3 ] && [ -d LaVoix.component ] && mkdir -p ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins/Components && rm -rf ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component && cp -R LaVoix.vst3 ~/Library/Audio/Plug-Ins/VST3/ && cp -R LaVoix.component ~/Library/Audio/Plug-Ins/Components/ && { xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/LaVoix.vst3 ~/Library/Audio/Plug-Ins/Components/LaVoix.component; killall -9 AudioComponentRegistrar 2>/dev/null; cd ~; rm -rf ~/Downloads/LaVoix-macOS*/; echo "LaVoix est installé"; } || echo "LaVoix n'a PAS été installé : dossier LaVoix-macOS introuvable ou incomplet dans Téléchargements"
 ```
 
-5. Le Terminal répond « LaVoix est installé ».
+   Si macOS demande d'autoriser Terminal à accéder au dossier Téléchargements, accepte.
 
-Pourquoi le Terminal ? LaVoix n'est pas enregistré auprès d'Apple (il faudrait un compte développeur payant). Sans cette ligne, macOS bloquerait le plugin à l'ouverture. Elle retire l'ancienne version s'il y en a une, copie les deux fichiers du plugin au bon endroit, et lève le blocage de macOS — pour LaVoix uniquement.
+5. Le Terminal répond « LaVoix est installé ». S'il répond autre chose, rien n'a été modifié : vérifie que l'archive est bien décompressée dans Téléchargements, puis recommence.
+
+Pourquoi le Terminal ? LaVoix n'est pas enregistré auprès d'Apple (il faudrait un compte développeur payant). Sans cette ligne, macOS bloquerait le plugin à l'ouverture. Elle retire l'ancienne version s'il y en a une, copie les deux fichiers du plugin au bon endroit, lève le blocage de macOS — pour LaVoix uniquement — et supprime de Téléchargements le dossier décompressé, devenu inutile (l'archive `.zip` reste).
 
 ### Windows
 
@@ -58,6 +60,8 @@ Pourquoi le Terminal ? LaVoix n'est pas enregistré auprès d'Apple (il faudrait
 ### Mettre à jour
 
 Télécharge la nouvelle archive et refais la même manipulation : la nouvelle version remplace l'ancienne, et tes projets gardent leurs réglages.
+
+Pour savoir quelle version tu as : en haut de la fenêtre du plugin, à côté du nom, un petit code (par exemple `69cb308`) identifie la fabrication. Le même code figure sur la page de téléchargement.
 
 ### Pendant l'enregistrement
 

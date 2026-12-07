@@ -5,6 +5,7 @@
 //
 // "demo" switches a few modules on and feeds some sound, for a livelier picture.
 
+#include "BuildInfo.h"
 #include "PluginProcessor.h"
 #include "params/ParamIDs.h"
 
@@ -78,6 +79,7 @@ int main (int argc, char* argv[])
         return 1;
     }
 
-    std::cout << file.getFullPathName() << " (" << image.getWidth() << " x " << image.getHeight() << ")\n";
+    std::cout << file.getFullPathName() << " (" << image.getWidth() << " x " << image.getHeight() << ")\n"
+              << "fabrication " << buildInfo::id() << "\n";
     return 0;
 }
