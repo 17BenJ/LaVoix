@@ -1,0 +1,242 @@
+#include "VoiceAnalyzer.h"
+
+#include "Timing.h"
+
+#include <juce_core/juce_core.h>
+
+#include <cmath>
+
+namespace
+{
+constexpr double framesPerSecond = 375.0;
+constexpr double rumbleHz = 45.0;
+
+// Sibilance
+constexpr double hissHz = 3500.0;            // "high" starts here
+constexpr double envelopeSeconds = 0.003;
+constexpr float shareLow = 0.20f;            // share of high energy where an "s" begins…
+constexpr float shareHigh = 0.55f;           // …and where it is certain
+constexpr float voicedPenalty = 0.25f;       // a clear note must be this much brighter to count
+constexpr double voiceLevelReleaseSeconds = 5.0;
+constexpr float gateOpenDb = -40.0f;         // relative to the recent level of the voice
+constexpr float gateWidthDb = 10.0f;
+constexpr float silenceEnergy = 1.0e-10f;    // -100 dB
+constexpr double crossingMemorySeconds = 0.25;
+constexpr double crossingMinimumSeconds = 0.02;
+constexpr float minSibilantHz = 4000.0f, maxSibilantHz = 10000.0f;
+
+/** Floor of numerator / denominator, for a positive denominator. */
+std::int64_t floorDivide (std::int64_t numerator, std::int64_t denominator) noexcept
+{
+    const auto quotient = numerator / denominator;
+    return (numerator % denominator != 0 && numerator < 0) ? quotient - 1 : quotient;
+}
+} // namespace
+
+void VoiceAnalyzer::Biquad::setHighPass (double rate, double frequencyHz, double q) noexcept
+{
+    const double w = juce::MathConstants<double>::twoPi * frequencyHz / rate;
+    const double cosine = std::cos (w);
+    const double alpha = std::sin (w) / (2.0 * q);
+    const double a0 = 1.0 + alpha;
+
+    b0 = (float) ((1.0 + cosine) * 0.5 / a0);
+    b1 = (float) (-(1.0 + cosine) / a0);
+    b2 = b0;
+    a1 = (float) (-2.0 * cosine / a0);
+    a2 = (float) ((1.0 - alpha) / a0);
+}
+
+void VoiceAnalyzer::prepare (double rate)
+{
+    sampleRate = rate;
+
+    decimator.prepare (rate);
+    decimation = decimator.getFactor();
+    jassert (decimator.getDelaySamples() == filterDelay * decimation);
+
+    const double slowRate = decimator.getOutputRate();
+    rumbleFilter.setHighPass (slowRate, rumbleHz, 0.7071);
+    decimated.assign ((size_t) decimatedSize, 0.0f);
+
+    detector.prepare (slowRate);
+    windowSize = detector.getWindowSize();
+    jassert (windowSize < decimatedSize);
+    window.assign ((size_t) windowSize, 0.0f);
+    frameHop = juce::jmax (1, (int) std::lround (slowRate / framesPerSecond));
+    frameInterval = frameHop * decimation;
+
+    // Sibilants need room above 3.5 kHz; a very low sample rate has none.
+    sibilanceAvailable = rate * 0.45 > hissHz;
+
+    if (sibilanceAvailable)
+    {
+        // Two sections make a fourth-order Butterworth high-pass.
+        hissFilterA.setHighPass (rate, hissHz, 0.5412);
+        hissFilterB.setHighPass (rate, hissHz, 1.3066);
+    }
+
+    envelopeCoefficient = (float) (1.0 - std::exp (-1.0 / (envelopeSeconds * rate)));
+    levelRelease = (float) std::exp (-1.0 / (voiceLevelReleaseSeconds * rate));
+    crossingDecay = (float) std::exp (-1.0 / (crossingMemorySeconds * rate));
+
+    reset();
+}
+
+void VoiceAnalyzer::reset() noexcept
+{
+    decimator.reset();
+    rumbleFilter.reset();
+    std::fill (decimated.begin(), decimated.end(), 0.0f);
+    decimatedCount = 0;
+
+    frames.fill ({});
+    frameCount = 0;
+    untilNextFrame = frameHop;
+
+    hissFilterA.reset();
+    hissFilterB.reset();
+    hissEnergy = totalEnergy = voiceLevel = 0.0f;
+    lastHiss = 0.0f;
+    crossings = crossingTime = 0.0f;
+    sibilance = 0.0f;
+    sibilantHz = defaultSibilantHz;
+}
+
+void VoiceAnalyzer::push (float sample) noexcept
+{
+    followSibilance (sample);
+
+    float slow = 0.0f;
+
+    if (! decimator.push (sample, slow))
+        return;
+
+    decimated[(size_t) (decimatedCount & (decimatedSize - 1))] = rumbleFilter.process (slow);
+    ++decimatedCount;
+
+    if (--untilNextFrame == 0)
+    {
+        untilNextFrame = frameHop;
+        analyseFrame();
+    }
+}
+
+void VoiceAnalyzer::analyseFrame() noexcept
+{
+    // The newest windowSize reduced-rate samples, oldest first.
+    const std::int64_t first = decimatedCount - windowSize;
+    double energy = 0.0;
+
+    for (int i = 0; i < windowSize; ++i)
+    {
+        const std::int64_t position = first + i;
+        const float value = position >= 0 ? decimated[(size_t) (position & (decimatedSize - 1))] : 0.0f;
+        window[(size_t) i] = value;
+        energy += (double) value * value;
+    }
+
+    const VoiceFrame& previous = frames[(size_t) ((frameCount - 1) & (numFrames - 1))];
+    const float previousHz = frameCount > 0 && previous.voiced ? previous.frequencyHz : 0.0f;
+    const auto found = detector.analyse (window.data(), previousHz);
+
+    VoiceFrame frame;
+    frame.frequencyHz = found.frequencyHz;
+    frame.clarity = found.clarity;
+    frame.levelDb = energy > 0.0 ? juce::jmax (-120.0f, (float) (10.0 * std::log10 (energy / windowSize))) : -120.0f;
+    frame.voiced = found.clarity >= voicedClarity
+                && frame.levelDb >= voicedLevelDb
+                && found.frequencyHz >= (float) timing::minPitchHz
+                && found.frequencyHz <= (float) timing::maxPitchHz;
+
+    frames[(size_t) (frameCount & (numFrames - 1))] = frame;
+    ++frameCount;
+}
+
+std::int64_t VoiceAnalyzer::frameTime (std::int64_t frameIndex) const noexcept
+{
+    // Frame k ends on reduced-rate sample (k + 1) × frameHop - 1; its centre
+    // is half a window earlier, and the filter delay comes off as well.
+    const std::int64_t lastSample = (frameIndex + 1) * frameHop - 1 - filterDelay;
+    return floorDivide ((2 * lastSample - (windowSize - 1)) * decimation, 2);
+}
+
+std::int64_t VoiceAnalyzer::getNewestFrameTime() const noexcept
+{
+    return frameCount > 0 ? frameTime (frameCount - 1) : std::numeric_limits<std::int64_t>::min() / 4;
+}
+
+VoiceFrame VoiceAnalyzer::getFrameAt (std::int64_t inputTime) const noexcept
+{
+    if (frameCount == 0)
+        return {};
+
+    // Limit the request first so that the arithmetic below cannot overflow.
+    const std::int64_t newest = frameCount - 1;
+    const std::int64_t oldest = juce::jmax ((std::int64_t) 0, frameCount - numFrames);
+    const std::int64_t time = juce::jlimit (frameTime (oldest), frameTime (newest), inputTime);
+
+    const std::int64_t nearest = floorDivide (2 * (time - frameTime (0)) + frameInterval, 2 * (std::int64_t) frameInterval);
+    return frames[(size_t) (juce::jlimit (oldest, newest, nearest) & (numFrames - 1))];
+}
+
+float VoiceAnalyzer::getDecimated (std::int64_t index) const noexcept
+{
+    const std::int64_t position = index + filterDelay;
+
+    if (position < 0 || position >= decimatedCount || position < decimatedCount - decimatedSize)
+        return 0.0f;
+
+    return decimated[(size_t) (position & (decimatedSize - 1))];
+}
+
+void VoiceAnalyzer::followSibilance (float sample) noexcept
+{
+    if (! sibilanceAvailable)
+        return;
+
+    const float hiss = hissFilterB.process (hissFilterA.process (sample));
+    hissEnergy += (hiss * hiss - hissEnergy) * envelopeCoefficient;
+    totalEnergy += (sample * sample - totalEnergy) * envelopeCoefficient;
+
+    // The recent level of the voice: jumps up with it, sinks slowly.
+    voiceLevel = juce::jmax (totalEnergy, voiceLevel * levelRelease);
+
+    const bool crossed = (hiss >= 0.0f) != (lastHiss >= 0.0f);
+    lastHiss = hiss;
+
+    if (totalEnergy < silenceEnergy)
+    {
+        sibilance = 0.0f;
+        return;
+    }
+
+    // An "s" is mostly high frequencies, whatever its level. A clearly
+    // sung note has to be far brighter than a consonant to be taken for one.
+    const VoiceFrame& newest = frames[(size_t) ((frameCount - 1) & (numFrames - 1))];
+    const float voicedness = frameCount > 0 && newest.voiced ? newest.clarity : 0.0f;
+    const float low = shareLow + voicedPenalty * voicedness;
+    const float high = shareHigh + voicedPenalty * voicedness;
+    const float share = hissEnergy / totalEnergy;
+    float index = juce::jlimit (0.0f, 1.0f, (share - low) / (high - low));
+
+    if (index > 0.0f)
+    {
+        // Far below the voice it is background hiss, not a consonant.
+        const float relativeDb = 10.0f * std::log10 (totalEnergy / voiceLevel);
+        index *= juce::jlimit (0.0f, 1.0f, (relativeDb - (gateOpenDb - gateWidthDb)) / gateWidthDb);
+    }
+
+    sibilance = index;
+
+    if (index > 0.5f)
+    {
+        // Count how often the hiss changes sign: that gives its frequency.
+        crossings = crossings * crossingDecay + (crossed ? 1.0f : 0.0f);
+        crossingTime = crossingTime * crossingDecay + 1.0f;
+
+        if (crossingTime >= (float) (crossingMinimumSeconds * sampleRate))
+            sibilantHz = juce::jlimit (minSibilantHz, maxSibilantHz,
+                                       0.5f * (float) sampleRate * crossings / crossingTime);
+    }
+}

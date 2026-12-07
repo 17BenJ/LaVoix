@@ -47,6 +47,7 @@ target_sources(LaVoix PRIVATE
     src/PluginProcessor.cpp
     src/dsp/Decimator.cpp
     src/dsp/PitchDetector.cpp
+    src/dsp/VoiceAnalyzer.cpp
     src/music/Scales.cpp
     src/params/ParameterLayout.cpp
     src/ui/AutotunePanel.cpp

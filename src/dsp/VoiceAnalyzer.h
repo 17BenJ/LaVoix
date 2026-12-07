@@ -1,0 +1,135 @@
+#pragma once
+
+#include "Decimator.h"
+#include "PitchDetector.h"
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+/** What the analysis heard in 40 ms of voice. */
+struct VoiceFrame
+{
+    float frequencyHz = 0.0f; // the sung note; 0 when none was found
+    float clarity = 0.0f;     // 0 to 1: how clearly the sound repeats
+    float levelDb = -120.0f;
+    bool voiced = false;      // a held note, as opposed to a consonant, a breath or silence
+};
+
+/** Listens to the voice once, for everyone.
+
+    The de-esser, the autotune and (later) the harmonies all need to know
+    what the voice is doing; this class works it out from the mono sum of
+    the input and hands the same answers to all of them:
+
+    - several hundred times a second, a VoiceFrame: note, clarity, level;
+    - the low part of the signal at a reduced rate, in which the cycles of
+      the voice can be found one by one;
+    - for every sample, how much it sounds like an "s".
+
+    Time is counted in input samples since prepare() or reset(). */
+class VoiceAnalyzer
+{
+public:
+    static constexpr float voicedClarity = 0.6f;
+    static constexpr float voicedLevelDb = -60.0f;
+
+    void prepare (double sampleRate);
+    void reset() noexcept;
+
+    /** Takes the next input sample. Its input time is the number of samples
+        pushed before it. */
+    void push (float monoSample) noexcept;
+
+    //==========================================================================
+    /** Input samples between two frames. */
+    int getFrameInterval() const noexcept { return frameInterval; }
+
+    /** The input time at the centre of the newest frame; negative until
+        there is one. A frame is about the 40 ms around its centre, so it
+        appears a little more than 20 ms after that instant. */
+    std::int64_t getNewestFrameTime() const noexcept;
+
+    /** Frames produced since prepare() or reset(). */
+    std::int64_t getFrameCount() const noexcept { return frameCount; }
+
+    /** The frame centred closest to an input time. The last 64 are kept;
+        asking outside them gives the oldest or the newest. */
+    VoiceFrame getFrameAt (std::int64_t inputTime) const noexcept;
+
+    //==========================================================================
+    /** One sample of the reduced-rate signal is kept out of this many. */
+    int getDecimation() const noexcept { return decimation; }
+
+    /** Index i of the reduced-rate signal is the instant i × getDecimation()
+        of the input: the delay of the filter is already taken out. */
+    std::int64_t getNewestDecimatedIndex() const noexcept { return decimatedCount - 1 - filterDelay; }
+
+    /** The reduced-rate signal (below about 4.5 kHz, rumble removed).
+        0 outside the 4096 newest samples. */
+    float getDecimated (std::int64_t index) const noexcept;
+
+    //==========================================================================
+    /** 0 to 1: how much the sample just pushed belongs to a sibilant. */
+    float getSibilance() const noexcept { return sibilance; }
+
+    /** Where this voice's sibilants sit, 4 to 10 kHz; 6.5 kHz until some
+        have been heard. */
+    float getSibilantFrequencyHz() const noexcept { return sibilantHz; }
+
+private:
+    struct Biquad
+    {
+        void setHighPass (double sampleRate, double frequencyHz, double q) noexcept;
+        void reset() noexcept { z1 = z2 = 0.0f; }
+
+        float process (float x) noexcept
+        {
+            const float y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            return y;
+        }
+
+        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+        float z1 = 0.0f, z2 = 0.0f;
+    };
+
+    static constexpr int decimatedSize = 4096; // a power of two
+    static constexpr int numFrames = 64;       // a power of two
+    static constexpr int filterDelay = 6;      // of the decimator, in reduced-rate samples
+    static constexpr float defaultSibilantHz = 6500.0f;
+
+    void analyseFrame() noexcept;
+    void followSibilance (float sample) noexcept;
+    std::int64_t frameTime (std::int64_t frameIndex) const noexcept;
+
+    double sampleRate = 0.0;
+
+    // Reduced-rate signal
+    Decimator decimator;
+    int decimation = 1;
+    Biquad rumbleFilter;
+    std::vector<float> decimated;
+    std::int64_t decimatedCount = 0;
+
+    // Frames
+    PitchDetector detector;
+    int windowSize = 0;
+    int frameHop = 0;      // reduced-rate samples between two frames
+    int frameInterval = 0; // the same in input samples
+    int untilNextFrame = 0;
+    std::vector<float> window;
+    std::array<VoiceFrame, numFrames> frames;
+    std::int64_t frameCount = 0;
+
+    // Sibilance
+    bool sibilanceAvailable = false;
+    Biquad hissFilterA, hissFilterB;
+    float envelopeCoefficient = 0.0f, levelRelease = 0.0f, crossingDecay = 0.0f;
+    float hissEnergy = 0.0f, totalEnergy = 0.0f, voiceLevel = 0.0f;
+    float lastHiss = 0.0f;
+    float crossings = 0.0f, crossingTime = 0.0f;
+    float sibilance = 0.0f;
+    float sibilantHz = defaultSibilantHz;
+};

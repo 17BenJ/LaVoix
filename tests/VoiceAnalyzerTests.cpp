@@ -1,0 +1,430 @@
+#include "dsp/VoiceAnalyzer.h"
+#include "support/Measure.h"
+#include "support/VoiceSynth.h"
+#include "TestHelpers.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <vector>
+
+using Catch::Approx;
+using namespace testing;
+
+namespace
+{
+struct TimedFrame
+{
+    std::int64_t time = 0;
+    VoiceFrame frame;
+};
+
+/** Everything the analysis said while it listened to a signal. */
+struct Listening
+{
+    std::vector<TimedFrame> frames;
+    std::vector<float> sibilance; // one value per input sample
+};
+
+Listening listen (VoiceAnalyzer& analyzer, const juce::AudioBuffer<float>& signal)
+{
+    Listening result;
+    std::int64_t seen = analyzer.getFrameCount();
+
+    for (int i = 0; i < signal.getNumSamples(); ++i)
+    {
+        analyzer.push (signal.getSample (0, i));
+        result.sibilance.push_back (analyzer.getSibilance());
+
+        if (analyzer.getFrameCount() != seen)
+        {
+            seen = analyzer.getFrameCount();
+            const auto time = analyzer.getNewestFrameTime();
+            result.frames.push_back ({ time, analyzer.getFrameAt (time) });
+        }
+    }
+
+    return result;
+}
+
+juce::AudioBuffer<float> voiceAt (double sampleRate, double midi, double seconds, float breath = 0.0f)
+{
+    VoiceSpec spec;
+    spec.sampleRate = sampleRate;
+    spec.midiNote = [midi] (double) { return midi; };
+    spec.breath = breath;
+    return synthVoice (spec, (int) (sampleRate * seconds));
+}
+
+juce::AudioBuffer<float> joined (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+{
+    juce::AudioBuffer<float> result (1, a.getNumSamples() + b.getNumSamples());
+    result.copyFrom (0, 0, a, 0, 0, a.getNumSamples());
+    result.copyFrom (0, a.getNumSamples(), b, 0, 0, b.getNumSamples());
+    return result;
+}
+
+float highest (const std::vector<float>& values, size_t from, size_t to)
+{
+    float result = 0.0f;
+
+    for (size_t i = from; i < to; ++i)
+        result = juce::jmax (result, values[i]);
+
+    return result;
+}
+
+float lowest (const std::vector<float>& values, size_t from, size_t to)
+{
+    float result = 1.0e9f;
+
+    for (size_t i = from; i < to; ++i)
+        result = juce::jmin (result, values[i]);
+
+    return result;
+}
+
+constexpr double sampleRate = 48000.0;
+} // namespace
+
+TEST_CASE ("plusieurs centaines de trames par seconde, régulièrement espacées", "[analyzer]")
+{
+    for (double rate : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (rate);
+        CHECK (analyzer.getNewestFrameTime() < 0);
+        CHECK (analyzer.getFrameCount() == 0);
+
+        const auto heard = listen (analyzer, makeNoise (1, (int) rate / 2, 5u));
+
+        INFO ("fréquence " << rate);
+        CHECK ((double) heard.frames.size() >= 150.0);
+        REQUIRE (heard.frames.size() > 2);
+        CHECK (rate / analyzer.getFrameInterval() >= 300.0);
+
+        for (size_t i = 1; i < heard.frames.size(); ++i)
+            REQUIRE (heard.frames[i].time - heard.frames[i - 1].time == analyzer.getFrameInterval());
+    }
+}
+
+TEST_CASE ("chaque trame porte la note chantée à l'instant qu'elle annonce", "[analyzer]")
+{
+    // A fast slide, two octaves per second: a time stamp off by a few
+    // milliseconds would show as a wrong note. Plain harmonics, no vowel:
+    // the resonances of a mouth hold each partial back by up to 3.5 ms,
+    // which on such a slide is a note of its own.
+    const auto noteAt = [] (double seconds) { return 50.0 + 24.0 * seconds; };
+
+    for (double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        juce::AudioBuffer<float> slide (1, (int) (rate * 0.5));
+        double phase = 0.0;
+
+        for (int i = 0; i < slide.getNumSamples(); ++i)
+        {
+            float value = 0.0f;
+
+            for (int harmonic = 1; harmonic <= 5; ++harmonic)
+                value += (0.2f / (float) harmonic) * (float) std::sin (harmonic * phase);
+
+            slide.setSample (0, i, value);
+            phase += juce::MathConstants<double>::twoPi * midiToHz (noteAt (i / rate)) / rate;
+        }
+
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (rate);
+        const auto heard = listen (analyzer, slide);
+        int checked = 0;
+
+        for (const auto& [time, frame] : heard.frames)
+        {
+            const double seconds = (double) time / rate;
+
+            if (seconds < 0.1 || seconds > 0.4)
+                continue;
+
+            INFO ("fréquence " << rate << ", instant " << seconds << " s");
+            REQUIRE (frame.voiced);
+            CHECK (std::abs (centsBetween (frame.frequencyHz, midiToHz (noteAt (seconds)))) <= 6.0);
+            ++checked;
+        }
+
+        CHECK (checked > 80);
+    }
+}
+
+TEST_CASE ("getFrameAt rend la trame la plus proche de l'instant demandé", "[analyzer]")
+{
+    VoiceSpec spec;
+    spec.midiNote = [] (double seconds) { return 50.0 + 24.0 * seconds; };
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto heard = listen (analyzer, synthVoice (spec, 24000));
+    const auto interval = analyzer.getFrameInterval();
+    const auto& late = heard.frames[heard.frames.size() - 10];
+    const auto& later = heard.frames[heard.frames.size() - 9];
+
+    CHECK (juce::exactlyEqual (analyzer.getFrameAt (late.time).frequencyHz, late.frame.frequencyHz));
+    CHECK (juce::exactlyEqual (analyzer.getFrameAt (late.time + interval / 2 - 1).frequencyHz, late.frame.frequencyHz));
+    CHECK (juce::exactlyEqual (analyzer.getFrameAt (late.time + interval / 2 + 1).frequencyHz, later.frame.frequencyHz));
+
+    // Outside what is kept: the oldest or the newest frame, never garbage.
+    CHECK (juce::exactlyEqual (analyzer.getFrameAt (1000000).frequencyHz, heard.frames.back().frame.frequencyHz));
+    CHECK (analyzer.getFrameAt (-1000000).frequencyHz >= 0.0f);
+}
+
+TEST_CASE ("le signal décimé est aligné sur le temps d'entrée", "[analyzer]")
+{
+    for (double rate : { 44100.0, 96000.0, 192000.0 })
+    {
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (rate);
+        const int factor = analyzer.getDecimation();
+
+        for (int i = 0; i < 9600; ++i)
+            analyzer.push (i == 4800 ? 1.0f : 0.0f);
+
+        std::int64_t peak = 0;
+
+        for (std::int64_t index = 0; index <= analyzer.getNewestDecimatedIndex(); ++index)
+            if (std::abs (analyzer.getDecimated (index)) > std::abs (analyzer.getDecimated (peak)))
+                peak = index;
+
+        INFO ("fréquence " << rate);
+        CHECK (std::abs ((double) (peak - 4800 / factor)) <= 1.0);
+        CHECK (analyzer.getNewestDecimatedIndex() * factor <= 9599);
+        CHECK (analyzer.getNewestDecimatedIndex() * factor >= 9599 - 8 * factor);
+        CHECK (juce::exactlyEqual (analyzer.getDecimated (analyzer.getNewestDecimatedIndex() + 1), 0.0f));
+        CHECK (juce::exactlyEqual (analyzer.getDecimated (-5000), 0.0f));
+    }
+}
+
+TEST_CASE ("voix, bruit, silence", "[analyzer]")
+{
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+
+    const auto voice = listen (analyzer, voiceAt (sampleRate, 57.0, 0.3));
+    REQUIRE (voice.frames.back().frame.voiced);
+    CHECK (std::abs (centsBetween (voice.frames.back().frame.frequencyHz, 220.0)) <= 3.0);
+    CHECK (voice.frames.back().frame.clarity >= 0.9f);
+    CHECK (voice.frames.back().frame.levelDb > -40.0f);
+
+    analyzer.reset();
+    const auto noise = listen (analyzer, makeNoise (1, 14400, 8u));
+
+    for (size_t i = noise.frames.size() / 2; i < noise.frames.size(); ++i)
+        REQUIRE_FALSE (noise.frames[i].frame.voiced);
+
+    analyzer.reset();
+    juce::AudioBuffer<float> nothing (1, 14400);
+    nothing.clear();
+    const auto silence = listen (analyzer, nothing);
+    CHECK_FALSE (silence.frames.back().frame.voiced);
+    CHECK (silence.frames.back().frame.levelDb <= -100.0f);
+}
+
+TEST_CASE ("une composante continue ne trouble pas la note", "[analyzer]")
+{
+    auto voice = voiceAt (sampleRate, 57.0, 0.3);
+
+    for (int i = 0; i < voice.getNumSamples(); ++i)
+        voice.setSample (0, i, voice.getSample (0, i) + 0.2f);
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto heard = listen (analyzer, voice);
+
+    REQUIRE (heard.frames.back().frame.voiced);
+    CHECK (std::abs (centsBetween (heard.frames.back().frame.frequencyHz, 220.0)) <= 3.0);
+}
+
+TEST_CASE ("une voix trop faible n'est pas suivie", "[analyzer]")
+{
+    auto voice = voiceAt (sampleRate, 57.0, 0.3);
+    voice.applyGain (juce::Decibels::decibelsToGain (-70.0f));
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    CHECK_FALSE (listen (analyzer, voice).frames.back().frame.voiced);
+}
+
+TEST_CASE ("indice de sifflance : fort sur un s, nul sur une voyelle", "[analyzer]")
+{
+    const auto sibilant = synthSibilant (sampleRate, 9600, 6500.0, 0.2f, 12u);
+    const auto vowel = voiceAt (sampleRate, 57.0, 0.3);
+    const auto breathy = voiceAt (sampleRate, 57.0, 0.3, 0.05f);
+
+    for (float gainDb : { 0.0f, -40.0f })
+    {
+        const float gain = juce::Decibels::decibelsToGain (gainDb);
+        INFO ("niveau " << gainDb << " dB");
+
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (sampleRate);
+
+        auto signal = sibilant;
+        signal.applyGain (gain);
+        const auto onSibilant = listen (analyzer, signal).sibilance;
+        CHECK (lowest (onSibilant, 960, onSibilant.size()) >= 0.9f);
+
+        analyzer.reset();
+        signal = vowel;
+        signal.applyGain (gain);
+        const auto onVowel = listen (analyzer, signal).sibilance;
+        // From the first millisecond on: a note that starts from nothing
+        // at full level begins with a click, and a click is high-pitched.
+        CHECK (highest (onVowel, 48, onVowel.size()) <= 0.05f);
+
+        analyzer.reset();
+        signal = breathy;
+        signal.applyGain (gain);
+        const auto onBreathy = listen (analyzer, signal).sibilance;
+        CHECK (highest (onBreathy, 2400, onBreathy.size()) <= 0.2f);
+    }
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    juce::AudioBuffer<float> nothing (1, 4800);
+    nothing.clear();
+    const auto onSilence = listen (analyzer, nothing).sibilance;
+    CHECK (juce::exactlyEqual (highest (onSilence, 0, onSilence.size()), 0.0f));
+}
+
+TEST_CASE ("une voix très brillante n'est pas prise pour un s", "[analyzer]")
+{
+    // A clear note with close to a third of its energy above 3.5 kHz: far
+    // brighter than a sung vowel, yet nothing like a consonant.
+    juce::AudioBuffer<float> bright (1, 14400);
+    bright.clear();
+
+    for (int harmonic = 1; harmonic <= 27; ++harmonic)
+        for (int i = 0; i < bright.getNumSamples(); ++i)
+            bright.addSample (0, i, (float) (0.03 * std::pow ((double) harmonic, -0.25)
+                                             * std::sin (juce::MathConstants<double>::twoPi * 220.0 * harmonic * i / sampleRate
+                                                         + 1.7 * harmonic * harmonic)));
+
+    const float* x = bright.getReadPointer (0);
+    const double share = std::pow (10.0, 0.1 * (bandLevelDb (x, 8192, sampleRate, 3500.0, 24000.0)
+                                                - bandLevelDb (x, 8192, sampleRate, 0.0, 24000.0)));
+    REQUIRE (share > 0.25);
+    REQUIRE (share < 0.35);
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto heard = listen (analyzer, bright);
+
+    REQUIRE (heard.frames.back().frame.voiced);
+    CHECK (highest (heard.sibilance, 2400, heard.sibilance.size()) <= 0.05f);
+}
+
+TEST_CASE ("une voix qui devient rauque garde sa note", "[analyzer]")
+{
+    // From 0.3 s on, every other cycle is 40 % weaker. Heard from nowhere
+    // that repeats best an octave down; a singer who was on La stays on La.
+    VoiceSpec spec;
+    spec.midiNote = [] (double) { return 57.0; };
+    spec.gain = [] (double seconds)
+    {
+        return seconds < 0.3 || ((int) std::floor (seconds * 220.0 + 0.5)) % 2 == 0 ? 1.0 : 0.6;
+    };
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto heard = listen (analyzer, synthVoice (spec, 28800));
+    int checked = 0;
+
+    for (const auto& [time, frame] : heard.frames)
+    {
+        if (time < 16800 || time > 26400)
+            continue;
+
+        INFO ("instant " << (double) time / sampleRate << " s");
+        REQUIRE (frame.voiced);
+        CHECK (std::abs (centsBetween (frame.frequencyHz, 220.0)) <= 10.0);
+        ++checked;
+    }
+
+    CHECK (checked > 50);
+}
+
+TEST_CASE ("le souffle entre deux phrases n'est pas pris pour un s", "[analyzer]")
+{
+    auto hiss = makeNoise (1, 24000, 31u);
+    hiss.applyGain (0.25f * 2.0f * juce::Decibels::decibelsToGain (-60.0f));
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto heard = listen (analyzer, joined (voiceAt (sampleRate, 57.0, 0.5), hiss)).sibilance;
+
+    CHECK (highest (heard, 24000 + 2400, heard.size()) <= 0.05f);
+}
+
+TEST_CASE ("la fréquence des sifflantes suit la voix", "[analyzer]")
+{
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (6500.0f));
+
+    listen (analyzer, voiceAt (sampleRate, 57.0, 0.2));
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (6500.0f));
+
+    listen (analyzer, synthSibilant (sampleRate, 14400, 5000.0, 0.2f, 3u));
+    CHECK (analyzer.getSibilantFrequencyHz() >= 4200.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() <= 6000.0f);
+
+    analyzer.reset();
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (6500.0f));
+    listen (analyzer, synthSibilant (sampleRate, 14400, 8000.0, 0.2f, 3u));
+    CHECK (analyzer.getSibilantFrequencyHz() >= 6800.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() <= 9600.0f);
+}
+
+TEST_CASE ("reset : la même écoute donne exactement le même résultat", "[analyzer]")
+{
+    const auto signal = joined (voiceAt (sampleRate, 60.0, 0.2), synthSibilant (sampleRate, 4800, 6500.0, 0.2f, 4u));
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto first = listen (analyzer, signal);
+
+    analyzer.reset();
+    CHECK (analyzer.getFrameCount() == 0);
+    CHECK (analyzer.getNewestFrameTime() < 0);
+    const auto second = listen (analyzer, signal);
+
+    REQUIRE (first.frames.size() == second.frames.size());
+
+    for (size_t i = 0; i < first.frames.size(); ++i)
+    {
+        REQUIRE (first.frames[i].time == second.frames[i].time);
+        REQUIRE (juce::exactlyEqual (first.frames[i].frame.frequencyHz, second.frames[i].frame.frequencyHz));
+        REQUIRE (juce::exactlyEqual (first.frames[i].frame.clarity, second.frames[i].frame.clarity));
+    }
+
+    REQUIRE (first.sibilance == second.sibilance);
+}
+
+TEST_CASE ("l'analyse tient à toutes les fréquences, même inhabituelles", "[analyzer]")
+{
+    for (double rate : { 8000.0, 22050.0, 32000.0, 384000.0 })
+    {
+        VoiceSpec spec;
+        spec.sampleRate = rate;
+        spec.midiNote = [] (double) { return 57.0; };
+
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (rate);
+        const auto heard = listen (analyzer, synthVoice (spec, (int) (rate * 0.3)));
+
+        INFO ("fréquence " << rate);
+        REQUIRE_FALSE (heard.frames.empty());
+        CHECK (std::isfinite (heard.frames.back().frame.frequencyHz));
+        CHECK (std::isfinite (analyzer.getSibilance()));
+        CHECK (analyzer.getSibilantFrequencyHz() >= 4000.0f);
+        CHECK (analyzer.getSibilantFrequencyHz() <= 10000.0f);
+    }
+}
