@@ -13,6 +13,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -20,10 +22,57 @@ using Catch::Approx;
 
 namespace
 {
-/** Lets timers and queued updates run, as they would inside a host. */
-void pump (int milliseconds = 120)
+constexpr juce::uint32 patienceMs = 20000;
+
+/** Runs the message loop for a fixed time. */
+void pump (int milliseconds)
 {
     juce::MessageManager::getInstance()->runDispatchLoopUntil (milliseconds);
+}
+
+/** Runs the message loop until the condition holds. False if it never did. */
+template <typename Condition>
+bool pumpUntil (Condition&& condition)
+{
+    const auto giveUp = juce::Time::getMillisecondCounter() + patienceMs;
+
+    while (! condition())
+    {
+        if (juce::Time::getMillisecondCounter() > giveUp)
+            return false;
+
+        pump (5);
+    }
+
+    return true;
+}
+
+/** Lets the window refresh itself, as it does inside a host, however slow or
+    busy the machine: a timer slower than the window's own 30 Hz one must
+    have fired twice, so the window's has fired at least once in between. */
+void pump()
+{
+    struct Ticks final : juce::Timer
+    {
+        void timerCallback() override { ++count; }
+        int count = 0;
+    };
+
+    Ticks ticks;
+    ticks.startTimer (40);
+    REQUIRE (pumpUntil ([&ticks] { return ticks.count >= 2; }));
+}
+
+/** Lets every message already queued be handled, and those they queue in
+    turn. Takes no fixed time: it follows the queue, not the clock. */
+void settle()
+{
+    for (int hop = 0; hop < 3; ++hop)
+    {
+        const auto reached = std::make_shared<bool> (false);
+        juce::MessageManager::callAsync ([reached] { *reached = true; });
+        REQUIRE (pumpUntil ([&reached] { return *reached; }));
+    }
 }
 
 std::unique_ptr<juce::AudioProcessorEditor> openEditor (LaVoixProcessor& processor)
@@ -696,7 +745,9 @@ TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", 
     for (int effect = 0; effect < numEffects; ++effect)
     {
         processor.setSelectedEffect (effect);
-        pump();
+        const juce::String firstSetting (effectModules()[(size_t) effect].controls.front());
+        INFO ("effet " << effect << " : ses réglages doivent s'afficher");
+        REQUIRE (pumpUntil ([&] { return visibleControlIDs (*editor).count (firstSetting) == 1; }));
 
         std::vector<ParamControl*> controls;
         collectControls (*editor, *editor, controls);
@@ -732,13 +783,13 @@ TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", 
                 const auto range = parameter->getNormalisableRange();
                 expected = range.convertFrom0to1 (before[index] > range.convertFrom0to1 (0.5f) ? 0.2f : 0.8f);
                 slider->setValue ((double) expected, juce::sendNotificationSync);
-                pump (40);
+                settle();
                 CHECK (valueOf (processor, ParamIDs::all[index]) == Approx (expected).margin (0.01));
 
                 // ...then the host moves the parameter.
                 const float fromHost = range.convertFrom0to1 (0.5f);
                 setValue (processor, ParamIDs::all[index], fromHost);
-                pump (40);
+                settle();
                 CHECK (slider->getValue() == Approx ((double) fromHost).margin (0.01));
                 expected = fromHost;
             }
@@ -746,11 +797,11 @@ TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", 
             {
                 expected = before[index] > 0.5f ? 0.0f : 1.0f;
                 button->triggerClick();
-                pump (40);
+                settle();
                 CHECK (valueOf (processor, ParamIDs::all[index]) == Approx (expected));
 
                 setValue (processor, ParamIDs::all[index], 1.0f - expected);
-                pump (40);
+                settle();
                 CHECK (button->getToggleState() == (expected < 0.5f));
                 expected = 1.0f - expected;
             }
@@ -760,11 +811,11 @@ TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", 
                 const int last = combo->getNumItems() - 1;
                 const int chosen = juce::roundToInt (before[index]) == last ? 0 : last;
                 combo->setSelectedItemIndex (chosen, juce::sendNotificationSync);
-                pump (40);
+                settle();
                 CHECK (valueOf (processor, ParamIDs::all[index]) == Approx ((float) chosen));
 
                 setValue (processor, ParamIDs::all[index], 1.0f);
-                pump (40);
+                settle();
                 CHECK (combo->getSelectedItemIndex() == 1);
                 expected = 1.0f;
             }
@@ -792,6 +843,13 @@ TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", 
 
     // Every parameter has a control; only the Écoute / Verrou switch is
     // hand-drawn, and it has its own click test.
+    juce::StringArray neverShown;
+
+    for (const char* id : ParamIDs::all)
+        if (checked.count (id) == 0)
+            neverShown.add (id);
+
+    INFO ("réglages jamais affichés : " << neverShown.joinIntoString (", "));
     CHECK (checked.size() == ParamIDs::all.size());
     CHECK (withoutStandardWidget == 1);
 }
@@ -804,24 +862,66 @@ TEST_CASE ("les vumètres montent avec le son puis retombent", "[editor]")
     auto& input = require<MeterBar> (*editor, "meterIn");
     auto& output = require<MeterBar> (*editor, "meterOut");
 
-    CHECK (input.getLevelDb() <= -60.0f);
+    CHECK (input.getLevelDb() <= MeterBar::floorDb);
+    CHECK (output.getLevelDb() <= MeterBar::floorDb);
 
     juce::AudioBuffer<float> loud (2, 512);
 
     for (int ch = 0; ch < 2; ++ch)
         juce::FloatVectorOperations::fill (loud.getWritePointer (ch), 0.5f, 512);
 
+    // Sound arrives: both bars show it. 0.5 is -6 dB, never more.
     testing::render (processor, loud, 2, { 512 });
-    pump (100);
-
-    // 0.5 is -6 dB; the bar may already have started to fall back.
-    CHECK (input.getLevelDb() > -12.0f);
+    REQUIRE (pumpUntil ([&] { return input.getLevelDb() > MeterBar::floorDb
+                                     && output.getLevelDb() > MeterBar::floorDb; }));
     CHECK (input.getLevelDb() <= -6.0f + 0.1f);
-    CHECK (output.getLevelDb() > -12.0f);
+    CHECK (output.getLevelDb() <= -6.0f + 0.1f);
 
+    // Silence follows: the bars come back down on their own.
     const float held = input.getLevelDb();
-    pump (500);
-    CHECK (input.getLevelDb() < held - 6.0f);
+    CHECK (pumpUntil ([&] { return input.getLevelDb() < held - 6.0f; }));
+    CHECK (pumpUntil ([&] { return output.getLevelDb() < held - 6.0f; }));
+}
+
+TEST_CASE ("une barre de niveau monte d'un coup et retombe de 24 dB par seconde", "[meterbar]")
+{
+    MeterBar bar;
+    CHECK (bar.getLevelDb() < MeterBar::floorDb); // vide au départ
+
+    bar.push (0.5f, 0.0f);
+    CHECK (bar.getLevelDb() == Approx (-6.02f).margin (0.01));
+
+    SECTION ("un quart de seconde de silence : 6 dB de moins")
+    {
+        bar.push (0.0f, 0.25f);
+        CHECK (bar.getLevelDb() == Approx (-12.02f).margin (0.01));
+    }
+
+    SECTION ("un son plus faible que le niveau affiché ne le fait pas remonter")
+    {
+        bar.push (0.1f, 0.0f); // -20 dB
+        CHECK (bar.getLevelDb() == Approx (-6.02f).margin (0.01));
+    }
+
+    SECTION ("un son plus fort le fait monter aussitôt")
+    {
+        bar.push (0.0f, 0.5f);
+        bar.push (1.0f, 0.0f);
+        CHECK (bar.getLevelDb() == Approx (0.0f).margin (0.01));
+    }
+
+    SECTION ("un long silence la vide, sans valeur aberrante")
+    {
+        bar.push (0.0f, 60.0f);
+        CHECK (bar.getLevelDb() < MeterBar::floorDb);
+        CHECK (std::isfinite (bar.getLevelDb()));
+    }
+
+    SECTION ("un temps écoulé négatif ne la fait pas remonter")
+    {
+        bar.push (0.0f, -1.0f);
+        CHECK (bar.getLevelDb() == Approx (-6.02f).margin (0.01));
+    }
 }
 
 namespace
