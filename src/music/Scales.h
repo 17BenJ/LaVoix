@@ -47,6 +47,6 @@ juce::String noteName (int note);
 /** "Majeure", "Mineure", … as listed by the tuneScale parameter. */
 juce::String typeName (Type type);
 
-/** "La mineure", "Mi♭ blues", "Chromatique", "Personnalisée". */
+/** "La mineur", "Mi♭ blues", "Chromatique", "Personnalisée". */
 juce::String displayName (int key, Type type);
 } // namespace scales

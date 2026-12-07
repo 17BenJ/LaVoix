@@ -111,8 +111,13 @@ TEST_CASE ("contains lit le bon bit", "[scales]")
 
 TEST_CASE ("noms affichés", "[scales]")
 {
-    CHECK (scales::displayName (9, Type::minor) == juce::String ("La mineure"));
-    CHECK (scales::displayName (0, Type::major) == juce::String ("Do majeure"));
+    // A key is named as musicians say it: "La mineur", not "La mineure".
+    CHECK (scales::displayName (9, Type::minor) == juce::String ("La mineur"));
+    CHECK (scales::displayName (0, Type::major) == juce::String ("Do majeur"));
+    CHECK (scales::displayName (9, Type::harmonicMinor) == juce::String ("La mineur harmonique"));
+    CHECK (scales::displayName (0, Type::majorPentatonic) == juce::String ("Do pentatonique majeure"));
+    CHECK (scales::displayName (9, Type::minorPentatonic) == juce::String ("La pentatonique mineure"));
+    CHECK (scales::displayName (7, Type::mixolydian) == juce::String ("Sol mixolydien"));
     CHECK (scales::displayName (3, Type::blues) == utf8 ("Mi♭ blues"));
     CHECK (scales::displayName (2, Type::dorian) == utf8 ("Ré dorien"));
     CHECK (scales::displayName (5, Type::chromatic) == juce::String ("Chromatique"));

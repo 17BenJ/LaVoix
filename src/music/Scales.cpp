@@ -102,6 +102,27 @@ juce::String displayName (int key, Type type)
     if (type == Type::chromatic || type == Type::custom)
         return typeName (type);
 
-    return noteName (key) + " " + typeName (type).toLowerCase();
+    // A key is named the way musicians say it — "La mineur", "Do majeur" —
+    // which is not the wording of the scale list ("Mineure", "Majeure").
+    const auto quality = [type]() -> juce::String
+    {
+        switch (type)
+        {
+            case Type::major:           return "majeur";
+            case Type::minor:           return "mineur";
+            case Type::harmonicMinor:   return "mineur harmonique";
+            case Type::majorPentatonic:
+            case Type::minorPentatonic:
+            case Type::blues:
+            case Type::dorian:
+            case Type::mixolydian:
+            case Type::chromatic:
+            case Type::custom:          break;
+        }
+
+        return typeName (type).toLowerCase();
+    }();
+
+    return noteName (key) + " " + quality;
 }
 } // namespace scales

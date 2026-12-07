@@ -552,7 +552,7 @@ TEST_CASE ("le clavier et le libellé suivent la gamme verrouillée", "[editor]"
     setValue (processor, ParamIDs::tuneLock, 1.0f);
     pump();
 
-    CHECK (label.getText() == juce::String ("Gamme : La mineure"));
+    CHECK (label.getText() == juce::String ("Gamme : La mineur"));
     CHECK (keyboard.getMask() == scales::maskFor (9, scales::Type::minor, 0));
 
     setValue (processor, ParamIDs::tuneLock, 0.0f);
