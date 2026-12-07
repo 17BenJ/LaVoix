@@ -36,7 +36,7 @@ inline const juce::AudioBuffer<float>& tuneInAMinor()
         const std::vector<int> steps { 0, 2, 3, 5, 7, 8, 10, 12, 10, 8, 7, 5, 3, 2, 0,
                                        0, 2, 3, 5, 7, 8, 10, 12, 10, 8, 7, 5, 3, 2, 0,
                                        0, 3, 7, 12, 7, 3, 0, 7, 7, 0, 7, 7 };
-        constexpr double gap = 0.01;
+        static constexpr double gap = 0.01;
 
         struct Note { double start, end, midi; };
         std::vector<Note> notes;
@@ -84,7 +84,7 @@ inline juce::AudioBuffer<float> demoPhrase()
                                       { 3.35, 4.40, 62.0, 30.0 },    // Ré
                                       { 4.70, 5.90, 57.0, -20.0 } }; // La, with vibrato
     static constexpr double sibilants[] = { 1.02, 2.14, 4.48 };
-    constexpr double sampleRate = 48000.0, fade = 0.02;
+    static constexpr double sampleRate = 48000.0, fade = 0.02;
 
     const auto noteAt = [] (double t) -> const Note&
     {
