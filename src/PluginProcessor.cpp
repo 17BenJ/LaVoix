@@ -22,6 +22,7 @@ const juce::Identifier parameterValueProperty { "value" };
 
 constexpr float largestSaneSample = 100.0f; // +40 dB: beyond this, an upstream plugin has gone wrong
 constexpr int lockWatchHz = 20;
+constexpr int firstVersionWithVoiceEffects = 3; // harmonies, doubler and formant heard from there on
 
 /** A number a person could have typed: digits, a sign, a decimal point, an exponent. */
 bool isReadableNumber (const juce::String& text)
@@ -57,6 +58,20 @@ LaVoixProcessor::LaVoixProcessor()
     voice.popAmount = state.getRawParameterValue (ParamIDs::popAmount);
     voice.breathAmount = state.getRawParameterValue (ParamIDs::breathAmount);
     voice.mouthSensitivity = state.getRawParameterValue (ParamIDs::mouthSens);
+    voice.harmonyOn = state.getRawParameterValue (ParamIDs::harmOn);
+    voice.harmonyInterval = { state.getRawParameterValue (ParamIDs::harm1Int),
+                              state.getRawParameterValue (ParamIDs::harm2Int),
+                              state.getRawParameterValue (ParamIDs::harm3Int) };
+    voice.harmonyLevel = { state.getRawParameterValue (ParamIDs::harm1Lvl),
+                           state.getRawParameterValue (ParamIDs::harm2Lvl),
+                           state.getRawParameterValue (ParamIDs::harm3Lvl) };
+    voice.harmonyWidth = state.getRawParameterValue (ParamIDs::harmWidth);
+    voice.doublerOn = state.getRawParameterValue (ParamIDs::dblOn);
+    voice.doublerAmount = state.getRawParameterValue (ParamIDs::dblAmount);
+    voice.doublerDetune = state.getRawParameterValue (ParamIDs::dblDetune);
+    voice.doublerWidth = state.getRawParameterValue (ParamIDs::dblWidth);
+    voice.formantOn = state.getRawParameterValue (ParamIDs::fmtOn);
+    voice.formantShift = state.getRawParameterValue (ParamIDs::fmtShift);
 
     startTimerHz (lockWatchHz);
 }
@@ -192,6 +207,22 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
     settings.mouthOn = ! bypassed && cleanerOn[(size_t) Cleaner::mouth].load();
     settings.mouthListen = forTheEar && cleanerListening[(size_t) Cleaner::mouth].load();
     settings.mouthSensitivity = 0.01f * voice.mouthSensitivity->load();
+
+    settings.voices.harmonyOn = ! bypassed && voice.harmonyOn->load() > 0.5f;
+
+    for (size_t i = 0; i < (size_t) VoiceStack::numHarmonies; ++i)
+    {
+        settings.voices.harmonyInterval[i] = juce::roundToInt (voice.harmonyInterval[i]->load());
+        settings.voices.harmonyLevel[i] = 0.01f * voice.harmonyLevel[i]->load();
+    }
+
+    settings.voices.harmonyWidth = 0.01f * voice.harmonyWidth->load();
+    settings.voices.doublerOn = ! bypassed && voice.doublerOn->load() > 0.5f;
+    settings.voices.doublerAmount = 0.01f * voice.doublerAmount->load();
+    settings.voices.doublerDetuneCents = voice.doublerDetune->load();
+    settings.voices.doublerWidth = 0.01f * voice.doublerWidth->load();
+    settings.formantOn = ! bypassed && voice.formantOn->load() > 0.5f;
+    settings.formantSemitones = voice.formantShift->load();
 
     signalPath.process (buffer.getArrayOfWritePointers(), numChannels, numSamples, settings);
 
@@ -451,6 +482,17 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
             if (! isReadableNumber (child[parameterValueProperty].toString()))
                 child.setProperty (parameterValueProperty, parameter->convertFrom0to1 (parameter->getDefaultValue()), nullptr);
     }
+
+    // Harmonies, Doubleur and Formant did nothing before version 3, whatever
+    // their switches said: a project saved then must sound as it did, so
+    // they open off. Their other settings are kept.
+    const auto savedVersion = tree.getProperty (stateVersionProperty).toString();
+
+    if (! isReadableNumber (savedVersion) || savedVersion.getIntValue() < firstVersionWithVoiceEffects)
+        for (auto child : tree)
+            for (const auto* id : { ParamIDs::harmOn, ParamIDs::dblOn, ParamIDs::fmtOn })
+                if (child[parameterIdProperty].toString() == id)
+                    child.setProperty (parameterValueProperty, 0.0f, nullptr);
 
     // A setting the project does not have (it was saved before the setting
     // existed) goes to its default as well: replaceState() sees to that.

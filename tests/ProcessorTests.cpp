@@ -77,6 +77,19 @@ juce::MemoryBlock savedByStage2 (LaVoixProcessor& processor)
     return old;
 }
 
+/** The saved project of `processor`, stamped with another state version. */
+juce::MemoryBlock savedAsVersion (LaVoixProcessor& processor, int version)
+{
+    const auto block = saved (processor);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize());
+    REQUIRE (xml != nullptr);
+    xml->setAttribute ("stateVersion", version);
+
+    juce::MemoryBlock stamped;
+    juce::AudioProcessor::copyXmlToBinary (*xml, stamped);
+    return stamped;
+}
+
 /** Counts what the plugin tells the host about its state. */
 struct HostEars final : juce::AudioProcessorListener
 {
@@ -439,4 +452,56 @@ TEST_CASE ("réglages du nettoyage hors limites : ramenés dans leurs limites", 
     load (fromUnreadable, unreadable);
     CHECK (fromUnreadable.getBreathSensitivity() == Approx (50.0f));
     CHECK (fromUnreadable.getSelectedCleaner() == 0);
+}
+
+TEST_CASE ("un projet d'avant l'étape 4 s'ouvre avec Harmonies, Doubleur et Formant éteints", "[processor]")
+{
+    // Their three switches were already there, and did nothing: a project
+    // where one had been clicked must sound as it did.
+    LaVoixProcessor source;
+
+    for (const char* id : { ParamIDs::harmOn, ParamIDs::dblOn, ParamIDs::fmtOn })
+        setParam (source, id, 1.0f);
+
+    setParam (source, ParamIDs::fmtShift, 7.0f);
+    setParam (source, ParamIDs::harm1Lvl, 85.0f);
+
+    for (const int version : { 1, 2 })
+    {
+        INFO ("état de version " << version);
+        LaVoixProcessor old;
+        load (old, savedAsVersion (source, version));
+
+        for (const char* id : { ParamIDs::harmOn, ParamIDs::dblOn, ParamIDs::fmtOn })
+            CHECK (getParam (old, id) < 0.5f);
+
+        // Their settings stay what they were.
+        CHECK (getParam (old, ParamIDs::fmtShift) == Approx (7.0f).margin (0.01));
+        CHECK (getParam (old, ParamIDs::harm1Lvl) == Approx (85.0f).margin (0.01));
+    }
+
+    // A project saved since keeps them, and so does one from a later version.
+    for (const int version : { 3, 99 })
+    {
+        INFO ("état de version " << version);
+        LaVoixProcessor recent;
+        load (recent, savedAsVersion (source, version));
+
+        for (const char* id : { ParamIDs::harmOn, ParamIDs::dblOn, ParamIDs::fmtOn })
+            CHECK (getParam (recent, id) > 0.5f);
+    }
+
+    // A state with no version at all is an old one too.
+    {
+        const auto block = saved (source);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize());
+        REQUIRE (xml != nullptr);
+        xml->removeAttribute ("stateVersion");
+        juce::MemoryBlock unstamped;
+        juce::AudioProcessor::copyXmlToBinary (*xml, unstamped);
+
+        LaVoixProcessor unknown;
+        load (unknown, unstamped);
+        CHECK (getParam (unknown, ParamIDs::harmOn) < 0.5f);
+    }
 }

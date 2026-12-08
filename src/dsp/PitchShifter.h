@@ -90,6 +90,24 @@ public:
         process (voice, input, shifted, dry, nullptr, numChannels);
     }
 
+    /** Puts the grains of the voice itself back on their marks, and forgets
+        what was asked of the cycles found so far: from there on, at a ratio
+        of 1, what is laid down adds up to the sound itself again. The grain
+        that follows does not join the ones before: to be called while the
+        shifted sound is not listened to, and listened to again only after
+        getLeadSamplesPending(). */
+    void returnLeadToItsMarks() noexcept;
+
+    /** How many samples, counting the one process() has just given, still
+        hold something of the grains the voice itself has laid down so far:
+        what comes out after them was all decided since. At most the latency
+        and one cycle of the voice. */
+    int getLeadSamplesPending() const noexcept
+    {
+        const std::int64_t ahead = leadFrontier - (now - latency);
+        return ahead > 0 ? (int) ahead : 0;
+    }
+
     /** Grains that could not be laid down in time since prepare(). The
         latency is chosen so that this never happens: it must stay at 0. */
     int getLateGrainCount() const noexcept { return lateGrains; }
@@ -110,6 +128,7 @@ private:
     {
         std::int64_t currentMark = 1; // the last mark at or before `synthesis`
         double synthesis = 0.0;       // where the next grain goes
+        std::int64_t lastLaid = 0;    // the mark of the last grain laid down
     };
 
     /** One way a grain takes: read in a ring of sound, added to a ring of output. */
@@ -173,6 +192,7 @@ private:
 
     // Grains laid down
     Singer lead;
+    std::int64_t leadFrontier = 0; // the first sample none of the voice's own grains has reached yet
 
     // The extra voices
     std::array<ExtraVoice, maxExtraVoices> extraVoices;

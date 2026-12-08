@@ -28,6 +28,12 @@ KeyDetector::Estimate unpack (std::uint32_t word) noexcept
     return estimate;
 }
 
+/** `value` moved towards `target`, by `step` at most. */
+float towards (float value, float target, float step) noexcept
+{
+    return value < target ? juce::jmin (target, value + step) : juce::jmax (target, value - step);
+}
+
 /** Raises what the window will read to `strongest`, if that is more. */
 void showAtLeast (std::atomic<float>& shown, float strongest) noexcept
 {
@@ -56,7 +62,10 @@ bool SignalPath::Settings::operator== (const Settings& other) const noexcept
         && juce::exactlyEqual (mouthSensitivity, other.mouthSensitivity)
         && breathOn == other.breathOn && breathListen == other.breathListen
         && juce::exactlyEqual (breathAmount, other.breathAmount)
-        && juce::exactlyEqual (breathSensitivity, other.breathSensitivity);
+        && juce::exactlyEqual (breathSensitivity, other.breathSensitivity)
+        && voices == other.voices
+        && formantOn == other.formantOn
+        && juce::exactlyEqual (formantSemitones, other.formantSemitones);
 }
 
 void SignalPath::Wait::prepare (int length, float fill)
@@ -112,8 +121,10 @@ void SignalPath::prepare (double sampleRate, int numChannels)
 
     shifter.prepare (rate, channels, deEsser.getDelaySamples(), engine);
     shifter.setListener (this);
+    stack.prepare (rate, channels > 1);
 
     tuneFadeStep = (float) (1.0 / juce::jmax (1.0, tuneFadeSeconds * rate));
+    formantStep = 12.0f * tuneFadeStep; // an octave in one fade
     pointInterval = juce::jmax (1, (int) std::lround (rate / PitchHistory::pointsPerSecond));
 
     lateGrains.store (0, std::memory_order_relaxed);
@@ -133,6 +144,9 @@ void SignalPath::reset() noexcept
     deEsser.reset();
     shifter.reset();
     corrector.reset();
+    stack.reset();
+    cycleCorrection = 0.0f;
+    engineHold = 0;
 
     for (auto& wait : soundWait)
         wait.reset();
@@ -239,13 +253,83 @@ void SignalPath::apply (const Settings& settings) noexcept
     correction.amount = settings.tuneAmount;
     chooseScale();
 
-    mixTarget = tuneOn ? 1.0f : 0.0f;
+    stack.setSettings (settings.voices);
+
+    formantOn = settings.formantOn;
+    formantTarget = formantOn && std::isfinite (settings.formantSemitones)
+                        ? juce::jlimit (-12.0f, 12.0f, settings.formantSemitones)
+                        : 0.0f;
+
+    // The engine's sound replaces the sound itself when the autotune or the
+    // formant is on.
+    mixTarget = tuneOn || formantOn ? 1.0f : 0.0f;
 
     if (! tuneMixSettled)
     {
         tuneMix = mixTarget;
+        leadShare = formantOn && ! tuneOn ? 0.0f : 1.0f;
+        tuneShare = tuneOn ? 1.0f : 0.0f;
+        formantNow = formantTarget;
+        shifter.setFormantRatio (std::exp2 (formantNow / 12.0f));
+        engineHold = 0;
         tuneMixSettled = true;
     }
+}
+
+void SignalPath::steerEngine() noexcept
+{
+    // Without the formant the voice itself always gets the whole correction,
+    // heard or not: the autotune's switch fades between that sound and the
+    // sound as it came. With the formant the engine's sound is what is
+    // heard either way, and the switch moves the correction instead.
+    const float shareTarget = formantOn && ! tuneOn ? 0.0f : 1.0f;
+    const float formantBefore = formantNow;
+
+    if (tuneMix <= 0.0f)
+    {
+        // The engine is not heard: its settings are taken at once, the
+        // timbre left alone, and it is not listened to again before every
+        // grain laid down the old way has gone out. With no correction to
+        // make, the grains go back on their marks: what fades in is the
+        // sound itself, and the timbre moves once it is there.
+        if (! juce::exactlyEqual (leadShare, shareTarget) || ! juce::exactlyEqual (formantNow, 0.0f))
+        {
+            if (shareTarget <= 0.0f && leadShare > 0.0f)
+                shifter.returnLeadToItsMarks();
+
+            leadShare = shareTarget;
+            formantNow = 0.0f;
+            engineHold = shifter.getLeadSamplesPending();
+        }
+    }
+    else if (mixTarget > 0.0f)
+    {
+        // Heard, and staying: everything slides.
+        leadShare = towards (leadShare, shareTarget, tuneFadeStep);
+
+        if (tuneMix >= 1.0f)
+            formantNow = towards (formantNow, formantTarget, formantStep);
+    }
+    else
+    {
+        // Heard, and on its way out: the timbre goes back first.
+        formantNow = towards (formantNow, 0.0f, formantStep);
+    }
+
+    if (! juce::exactlyEqual (formantNow, formantBefore))
+        shifter.setFormantRatio (std::exp2 (formantNow / 12.0f));
+
+    // The extra voices follow the autotune's switch whatever the voice
+    // itself does: corrected when it is on, as sung when it is off.
+    tuneShare = towards (tuneShare, tuneOn ? 1.0f : 0.0f, tuneFadeStep);
+
+    // Autotune or formant, on or off: a short fade from one sound to the other.
+    if (engineHold > 0 && tuneMix <= 0.0f)
+        --engineHold;
+    else if (tuneMix < mixTarget)
+        tuneMix = juce::jmin (mixTarget, tuneMix + tuneFadeStep);
+    else if (tuneMix > mixTarget && juce::exactlyEqual (formantNow, 0.0f))
+        tuneMix = juce::jmax (mixTarget, tuneMix - tuneFadeStep);
 }
 
 void SignalPath::process (float* const* channelData, int numChannels, int numSamples, const Settings& settings) noexcept
@@ -339,18 +423,22 @@ void SignalPath::process (float* const* channelData, int numChannels, int numSam
             deEsser.process (breathed, deEssed, active, sibilance, sibilantHz);
             strongestReduction = juce::jmax (strongestReduction, deEsser.getReductionDb());
 
-            shifter.process (voice, deEssed, shifted, dry, active);
-
-            // Autotune on or off: a short fade from one sound to the other.
-            if (tuneMix < mixTarget)
-                tuneMix = juce::jmin (mixTarget, tuneMix + tuneFadeStep);
-            else if (tuneMix > mixTarget)
-                tuneMix = juce::jmax (mixTarget, tuneMix - tuneFadeStep);
+            float extra[2] = {};
+            stack.advance (shifter);
+            shifter.process (voice, deEssed, shifted, dry, extra, active);
+            steerEngine();
 
             for (int ch = 0; ch < active; ++ch)
+            {
                 out[ch] = tuneMix <= 0.0f ? dry[ch]
                         : tuneMix >= 1.0f ? shifted[ch]
                                           : dry[ch] + tuneMix * (shifted[ch] - dry[ch]);
+
+                // The harmonies and the doubler, over the voice. Nothing is
+                // added where they are silent: not a bit of the voice changes.
+                if (! juce::exactlyEqual (extra[ch], 0.0f))
+                    out[ch] += extra[ch];
+            }
 
             if (--untilNextPoint <= 0)
             {
@@ -402,5 +490,18 @@ void SignalPath::hearFrame (const VoiceView& voice) noexcept
 float SignalPath::cycleFound (bool voiced, float midiNote, float seconds) noexcept
 {
     // The corrector answers in semitones; the shifter wants a ratio.
-    return std::pow (2.0f, corrector.process (voiced, midiNote, seconds) / 12.0f);
+    cycleCorrection = corrector.process (voiced, midiNote, seconds);
+    return std::pow (2.0f, (leadShare * cycleCorrection) / 12.0f);
+}
+
+void SignalPath::extraRatiosFor (bool voiced, float midiNote, float, float* ratios) noexcept
+{
+    if (! voiced)
+        return;
+
+    // The harmonies are counted from the note the autotune aims at, in the
+    // scale it follows; the extra voices are corrected as much as the
+    // autotune's switch says, whatever the voice itself gets.
+    const float aimed = corrector.getTargetNote() >= 0.0f ? corrector.getTargetNote() : midiNote;
+    stack.ratiosFor (aimed, correction.mask, std::pow (2.0f, (tuneShare * cycleCorrection) / 12.0f), ratios);
 }

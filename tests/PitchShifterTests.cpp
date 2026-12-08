@@ -745,6 +745,80 @@ juce::AudioBuffer<float> attacked (double silenceSeconds, double midiNote, doubl
 }
 } // namespace
 
+TEST_CASE ("ramenée sur ses repères, la voix redevient le son lui-même", "[shifter]")
+{
+    // Moved for half a second, then asked for nothing more: the grains keep
+    // the spacing of the voice, but no longer where its cycles are. Put back
+    // on their marks, they add up to the sound again.
+    const auto play = [] (double hz, float ratio, bool putBack, double rate)
+    {
+        const auto sound = vowelAt (hz, 1.2, rate);
+        const int change = at (0.5, rate);
+
+        Fixed asked (ratio);
+        Bench bench (rate, 1);
+        bench.shifter.setListener (&asked);
+        int wait = -1;
+
+        bench.eachSample = [&] (int i)
+        {
+            if (i != change)
+                return;
+
+            asked.ratio = 1.0f;
+
+            if (putBack)
+                bench.shifter.returnLeadToItsMarks();
+
+            wait = bench.shifter.getLeadSamplesPending();
+        };
+
+        const auto run = bench.run (sound);
+
+        // Everything laid down so far goes out within the latency and one
+        // cycle: a grain that was moved can lie that much further.
+        CHECK (wait >= 0);
+        CHECK (wait <= run.latency + (int) std::ceil (rate / hz) + 1);
+        CHECK (run.lateGrains == 0);
+
+        const int from = change + wait;
+        return maxDifferenceDb (run.shifted, delayed (sound, run.latency), from, sound.getNumSamples());
+    };
+
+    for (const double rate : { 44100.0, 48000.0, 192000.0 })
+        for (const double hz : { 65.4, 110.0, 220.0, 440.0, 880.0 })
+            for (const float ratio : { semitones (0.4), semitones (-0.4), semitones (7.0), semitones (-12.0) })
+            {
+                const double apart = play (hz, ratio, true, rate);
+                INFO (hz << " Hz, rapport " << ratio << ", " << rate << " Hz : " << apart << " dB");
+                CHECK (apart <= -100.0);
+            }
+
+    // Left where they were, they are the same voice a fraction of a cycle away.
+    CHECK (play (220.0, semitones (0.4), false, sampleRate) > -40.0);
+}
+
+TEST_CASE ("rien n'attend de sortir tant que rien n'a été posé, ni après le dernier grain", "[shifter]")
+{
+    Bench bench (sampleRate, 1);
+    CHECK (bench.shifter.getLeadSamplesPending() == 0);
+
+    // A voice, then silence for longer than the latency. Outside notes the
+    // grains go on, one after the other: something always waits, never more
+    // than the latency.
+    auto sound = vowelAt (220.0, 0.3);
+    sound.setSize (1, at (0.6), true, true);
+    int most = 0;
+    bench.eachSample = [&] (int) { most = juce::jmax (most, bench.shifter.getLeadSamplesPending()); };
+    const auto run = bench.run (sound);
+
+    CHECK (most > 0);
+    CHECK (most <= run.latency + at (1.0 / 220.0) + 1);
+
+    bench.reset();
+    CHECK (bench.shifter.getLeadSamplesPending() == 0);
+}
+
 TEST_CASE ("une note attaquée franchement est visée juste dès ses premiers instants", "[shifter][corrector]")
 {
     // Sung a quarter of a semitone flat, hard-tune, any note allowed. The

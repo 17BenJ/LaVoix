@@ -125,7 +125,7 @@ public:
 
 private:
     static constexpr int allNotes = 0xFFF;
-    static constexpr int stateVersion = 2;
+    static constexpr int stateVersion = 3;
     static constexpr int lastEffectIndex = 9;
     static constexpr double gainSmoothingSeconds = 0.02;
 
@@ -171,6 +171,11 @@ private:
         std::atomic<float> *tuneOn = nullptr, *tuneSpeed = nullptr, *tuneHumanize = nullptr, *tuneAmount = nullptr,
                            *tuneLock = nullptr, *tuneKey = nullptr, *tuneScale = nullptr;
         std::atomic<float> *popAmount = nullptr, *breathAmount = nullptr, *mouthSensitivity = nullptr;
+        std::atomic<float> *harmonyOn = nullptr, *harmonyWidth = nullptr;
+        std::array<std::atomic<float>*, VoiceStack::numHarmonies> harmonyInterval {}, harmonyLevel {};
+        std::atomic<float> *doublerOn = nullptr, *doublerAmount = nullptr, *doublerDetune = nullptr,
+                           *doublerWidth = nullptr;
+        std::atomic<float> *formantOn = nullptr, *formantShift = nullptr;
     };
 
     VoiceValues voice;

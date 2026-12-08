@@ -9,6 +9,7 @@
 #include "PitchShifter.h"
 #include "Timeline.h"
 #include "VoiceAnalyzer.h"
+#include "VoiceStack.h"
 #include "music/KeyDetector.h"
 #include "music/Scales.h"
 
@@ -18,7 +19,8 @@
 
 /** Everything the voice goes through, in order: the analysis that listens
     to it, a wait, the three cleaners (pops, mouth noises, breaths), the
-    de-esser, then the autotune.
+    de-esser, then the pitch engine: the autotune, the formant, and the
+    extra voices of the harmonies and of the doubler.
 
     The analysis hears the sound as it comes in, and so do the cleaners:
     that is where they find what they are after. The sound itself then
@@ -56,6 +58,12 @@ public:
         float mouthSensitivity = 0.5f; // 0..1
         bool breathOn = false, breathListen = false;
         float breathAmount = 0.4f, breathSensitivity = 0.5f; // 0..1
+
+        // The effects that follow the voice. All off: nothing is added and
+        // the voice itself is what it was without them, bit for bit.
+        VoiceStack::Settings voices;   // harmonies and doubler
+        bool formantOn = false;
+        float formantSemitones = 0.0f; // -12..12
 
         bool operator== (const Settings& other) const noexcept;
     };
@@ -133,6 +141,8 @@ private:
     };
 
     float cycleFound (bool voiced, float midiNote, float seconds) noexcept override;
+    void extraRatiosFor (bool voiced, float midiNote, float leadRatio, float* ratios) noexcept override;
+    void steerEngine() noexcept;
     void apply (const Settings& settings) noexcept;
     void hearFrame (const VoiceView& voice) noexcept;
     void forgetKey() noexcept;
@@ -165,6 +175,7 @@ private:
     DeEsser deEsser;
     PitchShifter shifter;
     PitchCorrector corrector;
+    VoiceStack stack;
     KeyDetector keyDetector;
     PitchHistory history;
 
@@ -177,8 +188,18 @@ private:
     // Audio thread state
     std::int64_t framesHeard = 0;
     KeyDetector::Estimate key;
-    float tuneMix = 1.0f, tuneFadeStep = 0.0f;
+    float tuneMix = 1.0f, tuneFadeStep = 0.0f; // how much of what comes out is the engine's sound
     bool tuneMixSettled = false; // false: start on the switch's position, without a fade
+
+    // The formant keeps the voice in the engine as the autotune does. With
+    // it, the correction is no longer faded in and out between two sounds:
+    // the voice itself gets a share of it, and the timbre slides.
+    bool formantOn = false;
+    float formantTarget = 0.0f, formantNow = 0.0f, formantStep = 0.0f; // semitones
+    float leadShare = 1.0f;       // of the correction, for the voice itself
+    float tuneShare = 1.0f;       // of the correction, for the extra voices: the autotune's switch, faded
+    float cycleCorrection = 0.0f; // what the corrector answered for the cycle just found, in semitones
+    int engineHold = 0;           // samples before the engine may be heard again
     int pointInterval = 1, untilNextPoint = 1;
 
     // What the other threads may read or ask

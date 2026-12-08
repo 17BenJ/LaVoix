@@ -142,6 +142,7 @@ void PitchShifter::reset() noexcept
     pending = {};
 
     lead = {};
+    leadFrontier = now - latency; // nothing laid down: nothing waits
     extraSingers.fill ({});
 }
 
@@ -725,6 +726,8 @@ bool PitchShifter::placeNextGrain (Singer& singer, int extraIndex) noexcept
     {
         for (int ch = 0; ch < channels; ++ch)
             routes[numRoutes++] = { inputRing[(size_t) ch].data(), outputRing[(size_t) ch].data(), 1.0f };
+
+        leadFrontier = juce::jmax (leadFrontier, (std::int64_t) std::floor (synthesis + right / stretch) + 1);
     }
     else
     {
@@ -774,5 +777,21 @@ bool PitchShifter::placeNextGrain (Singer& singer, int extraIndex) noexcept
     }
 
     synthesis = next;
+    singer.lastLaid = currentMark;
     return true;
+}
+
+void PitchShifter::returnLeadToItsMarks() noexcept
+{
+    // The grain of its mark is down already: the next one, then.
+    if (lead.lastLaid == lead.currentMark && lead.currentMark < newestMark)
+        ++lead.currentMark;
+
+    lead.synthesis = mark (lead.currentMark).position;
+
+    for (std::int64_t i = lead.currentMark; i < newestMark; ++i)
+        mark (i).ratio = 1.0;
+
+    // Sound is whole again from that grain's own mark on.
+    leadFrontier = juce::jmax (leadFrontier, (std::int64_t) std::floor (lead.synthesis) + 1);
 }
