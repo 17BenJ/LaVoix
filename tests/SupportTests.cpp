@@ -1,4 +1,7 @@
+#include "dsp/VoiceAnalyzer.h"
+#include "support/CleanBench.h"
 #include "support/Measure.h"
+#include "support/Noises.h"
 #include "support/VoiceSynth.h"
 #include "TestHelpers.h"
 
@@ -172,4 +175,215 @@ TEST_CASE ("ce qui n'est pas harmonique : presque rien dans une voyelle, tout da
 
     const auto noise = makeNoise (1, 40000, 4u);
     CHECK (offHarmonicDb (noise.getReadPointer (0), 32768, sampleRate, 220.0, 6000.0) > -3.0);
+}
+
+//==============================================================================
+namespace
+{
+/** The share of a sound's energy that lies between two frequencies. */
+double shareBetween (const juce::AudioBuffer<float>& sound, double lowHz, double highHz)
+{
+    const float* x = sound.getReadPointer (0);
+    const int length = sound.getNumSamples();
+    const double band = bandLevelDb (x, length, sampleRate, lowHz, highHz);
+    const double all = bandLevelDb (x, length, sampleRate, 0.0, sampleRate);
+    return std::pow (10.0, (band - all) / 10.0);
+}
+} // namespace
+
+TEST_CASE ("le pop de synthèse est grave et bref", "[support][noises]")
+{
+    const auto pop = synthPop (sampleRate, 0.05, 40.0, 120.0, 0.6f);
+    REQUIRE (pop.getNumChannels() == 1);
+    REQUIRE (pop.getNumSamples() == 2400);
+    CHECK (pop.getMagnitude (0, 2400) == Approx (0.6f).margin (0.001));
+    CHECK (shareBetween (pop, 0.0, 200.0) >= 0.9);
+
+    // It swells and dies away: nothing at either end, the most in the middle.
+    CHECK (pop.getMagnitude (0, 48) <= 0.02f);
+    CHECK (pop.getMagnitude (2352, 48) <= 0.02f);
+    const double middle = levelDb (pop.getReadPointer (0, 600), 1200) + 10.0 * std::log10 (1200.0);
+    const double all = levelDb (pop.getReadPointer (0), 2400) + 10.0 * std::log10 (2400.0);
+    CHECK (middle - all >= 10.0 * std::log10 (0.6)); // most of its energy in its middle half
+
+    // Another seed, another pop.
+    CHECK_FALSE (identical (pop, 0, synthPop (sampleRate, 0.05, 40.0, 120.0, 0.6f, 2u), 0));
+}
+
+TEST_CASE ("le souffle de synthèse n'est ni une note ni un s", "[support][noises]")
+{
+    const auto breath = synthBreath (sampleRate, 0.4, 0.1f);
+    const int length = breath.getNumSamples();
+    REQUIRE (length == 19200);
+    CHECK (breath.getMagnitude (0, length) == Approx (0.1f).margin (0.001));
+    CHECK (shareBetween (breath, 4500.0, sampleRate) < 0.1);
+    CHECK (shareBetween (breath, 300.0, 3500.0) > 0.7);
+
+    // Loudest between 30 and 50 % of its length: the loudest 50 ms.
+    double loudest = -1000.0;
+    int loudestCentre = 0;
+
+    for (int start = 0; start + 2400 <= length; start += 240)
+    {
+        const double level = levelDb (breath.getReadPointer (0, start), 2400);
+
+        if (level > loudest)
+        {
+            loudest = level;
+            loudestCentre = start + 1200;
+        }
+    }
+
+    CHECK (loudestCentre >= (int) (0.30 * length));
+    CHECK (loudestCentre <= (int) (0.50 * length));
+
+    // The analysis hears no note in it, and hardly any "s".
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    std::int64_t seen = 0;
+    int voicedFrames = 0;
+    double sibilance = 0.0;
+
+    for (int i = 0; i < length; ++i)
+    {
+        analyzer.push (breath.getSample (0, i));
+        sibilance += analyzer.getSibilance();
+
+        if (analyzer.getFrameCount() != seen)
+        {
+            seen = analyzer.getFrameCount();
+            voicedFrames += analyzer.getFrameAt (analyzer.getNewestFrameTime()).voiced ? 1 : 0;
+        }
+    }
+
+    CHECK (voicedFrames == 0);
+    CHECK (sibilance / length < 0.3);
+}
+
+TEST_CASE ("le clic de synthèse est bref et médium-aigu", "[support][noises]")
+{
+    const auto click = synthClick (sampleRate, 0.002, 3000.0, 0.3f);
+    REQUIRE (click.getNumSamples() == 96);
+    CHECK (click.getMagnitude (0, 96) == Approx (0.3f).margin (0.001));
+    CHECK (std::abs (click.getSample (0, 0)) <= 0.01f);
+    CHECK (std::abs (click.getSample (0, 95)) <= 0.01f);
+
+    // Among silence, so that the measure has room.
+    juce::AudioBuffer<float> around (1, 4096);
+    around.clear();
+    mixIn (around, click, 0.04, sampleRate);
+    CHECK (shareBetween (around, 1500.0, 6000.0) >= 0.9);
+    CHECK (juce::exactlyEqual (around.getMagnitude (0, 0, 1920), 0.0f));
+    CHECK (juce::exactlyEqual (around.getMagnitude (0, 1920 + 96, 4096 - 1920 - 96), 0.0f));
+}
+
+TEST_CASE ("mixIn ajoute un son à sa place, sans déborder", "[support][noises]")
+{
+    juce::AudioBuffer<float> whole (2, 1000);
+
+    for (int ch = 0; ch < 2; ++ch)
+        juce::FloatVectorOperations::fill (whole.getWritePointer (ch), 0.1f, 1000);
+
+    juce::AudioBuffer<float> part (1, 100);
+    juce::FloatVectorOperations::fill (part.getWritePointer (0), 0.5f, 100);
+
+    mixIn (whole, part, 480.0 / sampleRate, sampleRate);
+
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        CHECK (whole.getSample (ch, 479) == Approx (0.1f));
+        CHECK (whole.getSample (ch, 480) == Approx (0.6f));
+        CHECK (whole.getSample (ch, 579) == Approx (0.6f));
+        CHECK (whole.getSample (ch, 580) == Approx (0.1f));
+    }
+
+    // Past the end, or before the start: only what fits is added.
+    mixIn (whole, part, 950.0 / sampleRate, sampleRate);
+    CHECK (whole.getSample (0, 999) == Approx (0.6f));
+    mixIn (whole, part, -50.0 / sampleRate, sampleRate);
+    CHECK (whole.getSample (0, 0) == Approx (0.6f));
+    CHECK (whole.getSample (0, 49) == Approx (0.6f));
+    CHECK (whole.getSample (0, 50) == Approx (0.1f));
+    mixIn (whole, part, 10.0, sampleRate);
+    mixIn (whole, part, -10.0, sampleRate);
+}
+
+namespace
+{
+/** A module that marks what it is given: hears the newest sample, and gives
+    the sound back with the time it was played at added to it. */
+struct Marker
+{
+    void hear (float mono, const VoiceAnalyzer& analyzer) noexcept
+    {
+        heard += mono;
+        lastHeardAt = analyzer.getSampleCount() - 1;
+    }
+
+    void process (const float* in, float* out, int channels) noexcept
+    {
+        for (int ch = 0; ch < channels; ++ch)
+            out[ch] = in[ch] + 1000.0f;
+
+        ++processed;
+        heardWhenFirstProcessed = processed == 1 ? lastHeardAt : heardWhenFirstProcessed;
+    }
+
+    float heard = 0.0f;
+    std::int64_t lastHeardAt = -1, heardWhenFirstProcessed = -1;
+    int processed = 0;
+};
+
+/** The same, asking for the analysis when it works on the sound. */
+struct MarkerWithAnalysis
+{
+    void hear (float, const VoiceAnalyzer&) noexcept {}
+
+    void process (const float* in, float* out, int channels, const VoiceAnalyzer& analyzer) noexcept
+    {
+        for (int ch = 0; ch < channels; ++ch)
+            out[ch] = in[ch] + (float) analyzer.getSampleCount();
+    }
+};
+} // namespace
+
+TEST_CASE ("le banc d'essai fait attendre le son comme le plugin", "[support][noises]")
+{
+    const int foresight = foresightFor (sampleRate);
+    CHECK (foresight == 7424);
+    CHECK (foresightFor (44100.0) == 6726);
+
+    juce::AudioBuffer<float> input (2, 1000);
+
+    for (int i = 0; i < 1000; ++i)
+    {
+        input.setSample (0, i, 0.001f * (float) i);
+        input.setSample (1, i, -0.001f * (float) i);
+    }
+
+    // The output is lined up with the input, and each sample is worked on
+    // `foresight` after it was heard.
+    Marker marker;
+    std::vector<std::int64_t> times;
+    const auto out = runCleaner (marker, input, sampleRate, [&times] (std::int64_t time) { times.push_back (time); });
+
+    REQUIRE (out.getNumChannels() == 2);
+    REQUIRE (out.getNumSamples() == 1000);
+    CHECK (out.getSample (0, 0) == Approx (1000.0f));
+    CHECK (out.getSample (0, 999) == Approx (1000.999f));
+    CHECK (out.getSample (1, 999) == Approx (999.001f));
+    CHECK (marker.processed == 1000);
+    CHECK (marker.heardWhenFirstProcessed == foresight);
+    CHECK (marker.heard == Approx (0.0f).margin (1.0e-3)); // the mono sum of two opposed channels
+    REQUIRE (times.size() == (size_t) (1000 + foresight));
+    CHECK (times.front() == 0);
+    CHECK (times.back() == 999 + foresight);
+
+    // A module that asks for the analysis gets it, as it is when the sound is played.
+    MarkerWithAnalysis withAnalysis;
+    juce::AudioBuffer<float> silence (1, 10);
+    silence.clear();
+    const auto counted = runCleaner (withAnalysis, silence, sampleRate);
+    CHECK (counted.getSample (0, 0) == Approx ((float) (foresight + 1)));
+    CHECK (counted.getSample (0, 9) == Approx ((float) (foresight + 10)));
 }

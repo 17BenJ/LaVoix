@@ -1,3 +1,4 @@
+#include "dsp/Ahead.h"
 #include "dsp/LatePeak.h"
 #include "dsp/Timeline.h"
 
@@ -206,4 +207,77 @@ TEST_CASE ("sans retard, la crête ressort tout de suite", "[timeline][latepeak]
     late.prepare (48000.0, 0);
     CHECK (juce::exactlyEqual (late.push (0.4f, 0, 64), 0.4f));
     CHECK (juce::exactlyEqual (late.push (0.0f, 64, 64), 0.0f));
+}
+
+//==============================================================================
+TEST_CASE ("les décisions prises d'avance se lisent à leur instant", "[timeline][ahead]")
+{
+    Ahead ahead;
+    ahead.prepare (100);
+    CHECK (ahead.getNow() == -1);
+    CHECK (juce::exactlyEqual (ahead.read (0), 0.0f));
+
+    for (int i = 0; i < 500; ++i)
+        ahead.advance();
+
+    const std::int64_t now = ahead.getNow();
+    CHECK (now == 499);
+
+    // Nothing written yet.
+    for (std::int64_t time = now - 150; time <= now + 50; ++time)
+        CHECK (juce::exactlyEqual (ahead.read (time), 0.0f));
+
+    // The larger value stays.
+    ahead.raise (now - 99, 0.5f);
+    ahead.raise (now - 99, 0.2f);
+    ahead.raise (now, 0.3f);
+    ahead.raise (now, 0.7f);
+    CHECK (juce::exactlyEqual (ahead.read (now - 99), 0.5f));
+    CHECK (juce::exactlyEqual (ahead.read (now), 0.7f));
+    CHECK (juce::exactlyEqual (ahead.read (now - 98), 0.0f));
+
+    // Too far back, or not heard yet: nothing happens.
+    ahead.raise (now - 100, 0.9f);
+    ahead.raise (now + 1, 0.9f);
+    CHECK (juce::exactlyEqual (ahead.read (now - 100), 0.0f));
+    CHECK (juce::exactlyEqual (ahead.read (now + 1), 0.0f));
+    CHECK (juce::exactlyEqual (ahead.read (now - 99), 0.5f));
+    CHECK (juce::exactlyEqual (ahead.read (now), 0.7f));
+
+    // One sample on, the oldest decision is out of reach and its place is clean.
+    ahead.advance();
+    CHECK (juce::exactlyEqual (ahead.read (now - 99), 0.0f));
+    CHECK (juce::exactlyEqual (ahead.read (now + 1), 0.0f));
+    CHECK (juce::exactlyEqual (ahead.read (now), 0.7f));
+
+    for (int i = 0; i < 99; ++i)
+        ahead.advance();
+
+    CHECK (juce::exactlyEqual (ahead.read (now), 0.0f));
+    CHECK (juce::exactlyEqual (ahead.read (now + 100), 0.0f));
+
+    // reset(): nothing left, and time starts again.
+    ahead.raise (ahead.getNow(), 0.4f);
+    ahead.reset();
+    CHECK (ahead.getNow() == -1);
+    ahead.advance();
+    CHECK (ahead.getNow() == 0);
+
+    for (std::int64_t time = -5; time <= 5; ++time)
+        CHECK (juce::exactlyEqual (ahead.read (time), 0.0f));
+}
+
+TEST_CASE ("les premières décisions, avant que la mémoire soit pleine", "[timeline][ahead]")
+{
+    Ahead ahead;
+    ahead.prepare (100);
+    ahead.advance();
+    ahead.advance();
+    ahead.advance(); // now 2
+
+    ahead.raise (0, 0.6f);
+    ahead.raise (-1, 0.9f); // before the first sample: nothing
+    CHECK (juce::exactlyEqual (ahead.read (0), 0.6f));
+    CHECK (juce::exactlyEqual (ahead.read (-1), 0.0f));
+    CHECK (juce::exactlyEqual (ahead.read (1), 0.0f));
 }
