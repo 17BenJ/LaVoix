@@ -182,12 +182,12 @@ float BreathControl::energyAt (std::int64_t index) const noexcept
 
 void BreathControl::hear (float monoSample, const VoiceAnalyzer& analyzer) noexcept
 {
-    float sample = std::isfinite (monoSample) ? monoSample : 0.0f;
+    float sample = monoSample;
 
     for (auto& section : highPass)
         sample = section.process (sample);
 
-    if (! (std::abs (sample) < 1.0e6f)) // an invalid sample: forget it
+    if (! (std::abs (sample) < 1.0e6f)) // an invalid sample, or one out of all proportion: forget it
     {
         for (auto& section : highPass)
             section.reset();

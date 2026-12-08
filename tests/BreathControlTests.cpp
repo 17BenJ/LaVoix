@@ -854,3 +854,206 @@ TEST_CASE ("un souffle presque aussi fort que la voix : la réduction ne s'ouvre
             CHECK (swing <= juce::jmax (1.0f, top / 3.0f));
         }
 }
+
+//==============================================================================
+// Rules that no test above would miss if they were gone.
+
+TEST_CASE ("dans une salle qui souffle, un bruit doit dépasser la salle : de peu à 100 %, nettement à 50 %, de beaucoup à 0 %", "[breath]")
+{
+    // The room sounds like a breath itself (a fan), at -60 dBFS. After a
+    // word, 0.4 s of the same kind of noise lifts the level by `aboveDb`.
+    const auto sceneWith = [] (double aboveDb)
+    {
+        auto in = testing::detail::bandNoise (sampleRate, at (4.0), 300.0, 3500.0, 2, 3, 12);
+        in.applyGain (juce::Decibels::decibelsToGain ((float) (-60.0 - levelDb (in.getReadPointer (0), in.getNumSamples()))));
+        mixIn (in, vowel (0.8), 0.2, sampleRate);
+
+        auto noise = testing::detail::bandNoise (sampleRate, at (0.4), 300.0, 3500.0, 2, 3, 5);
+        const double alone = -60.0 + 10.0 * std::log10 (std::pow (10.0, 0.1 * aboveDb) - 1.0);
+        noise.applyGain (juce::Decibels::decibelsToGain ((float) (alone - levelDb (noise.getReadPointer (0), noise.getNumSamples()))));
+        noise.applyGainRamp (0, at (0.01), 0.0f, 1.0f);
+        noise.applyGainRamp (noise.getNumSamples() - at (0.01), at (0.01), 1.0f, 0.0f);
+        mixIn (in, noise, 1.8, sampleRate);
+        return in;
+    };
+
+    const auto reduced = [] (const juce::AudioBuffer<float>& in, float sensitivity)
+    {
+        return highestReduction (clean (in, settingsWith (1.0f), sensitivity), 1.2, 2.25);
+    };
+
+    // 2.5 dB more than the room: a breath at 100 % only.
+    const auto barely = sceneWith (2.5);
+    CHECK (reduced (barely, 1.0f) >= 3.0f);
+    CHECK (juce::exactlyEqual (reduced (barely, 0.5f), 0.0f));
+
+    // 6.5 dB more: at 50 % too, not at 0 %.
+    const auto clearly = sceneWith (6.5);
+    CHECK (reduced (clearly, 0.5f) >= 3.0f);
+    CHECK (juce::exactlyEqual (reduced (clearly, 0.0f), 0.0f));
+
+    // 12 dB more: wherever Sensibilité is.
+    CHECK (reduced (sceneWith (12.0), 0.0f) >= 3.0f);
+}
+
+TEST_CASE ("un souffle, une consonne brève, un blanc, puis la note : la consonne reste", "[breath]")
+{
+    // The consonant swells out of the breath and is over 60 ms before the
+    // note: nothing of it is left when the note starts.
+    auto in = silence (3.0);
+    mixIn (in, vowel (0.8), 0.2, sampleRate);
+    mixIn (in, steadyBreath (0.415, 30.0), 1.5, sampleRate);
+    mixIn (in, steadyBreath (0.025, 18.0, sampleRate, 9), 1.915, sampleRate);
+    mixIn (in, vowel (0.8), 2.0, sampleRate);
+
+    // At 50 %, what swells within 90 ms of a note is its consonant.
+    const auto usual = clean (in, settingsWith (1.0f), 0.5f).out;
+    CHECK (lossDb (in, usual, 1.55, 1.86) >= 30.0);
+    CHECK (lossDb (in, usual, 1.915, 1.94) <= 1.0);
+    CHECK (sameBetween (in, usual, 2.0, 2.8));
+
+    // At 100 %, only within 40 ms: this one goes with the breath.
+    const auto eager = clean (in, settingsWith (1.0f), 1.0f).out;
+    CHECK (lossDb (in, eager, 1.915, 1.94) >= 30.0);
+    CHECK (sameBetween (in, eager, 2.0, 2.8));
+}
+
+TEST_CASE ("un souffle qui va droit dans la note : ses 20 dernières millisecondes restent", "[breath]")
+{
+    auto in = silence (3.0);
+    mixIn (in, vowel (0.8), 0.2, sampleRate);
+    mixIn (in, breath (0.4), 1.6, sampleRate);
+    mixIn (in, vowel (0.8), 2.0, sampleRate);
+
+    // The analysis hears the note a little before it starts, and nothing is
+    // turned down within 10 ms of that: the reduction is over well before
+    // the first instant of the note.
+    const auto cleaned = clean (in, settingsWith (1.0f));
+    CHECK (lowestReduction (cleaned, 1.95, 1.97) >= 3.0f);
+    CHECK (juce::exactlyEqual (highestReduction (cleaned, 1.98, 2.1), 0.0f));
+}
+
+TEST_CASE ("un souffle coupé d'un blanc très court reste un seul souffle", "[breath]")
+{
+    // Two halves of 60 ms in a quiet room: each alone is too short at 50 %
+    // (90 ms). The level around a moment is taken over 30 ms, so a hole of
+    // 34 ms is heard as one of a few milliseconds.
+    const auto twoHalves = [] (double holeSeconds)
+    {
+        auto in = room (3.0, -75.0);
+        mixIn (in, vowel (0.8), 0.2, sampleRate);
+        mixIn (in, steadyBreath (0.06, 20.0), 1.5, sampleRate);
+        mixIn (in, steadyBreath (0.06, 20.0, sampleRate, 8), 1.56 + holeSeconds, sampleRate);
+        mixIn (in, vowel (0.8), 2.2, sampleRate);
+        return in;
+    };
+
+    const auto together = twoHalves (0.034);
+    const auto out = clean (together, settingsWith (1.0f)).out;
+    CHECK (lossDb (together, out, 1.52, 1.56) >= 20.0);
+    CHECK (lossDb (together, out, 1.594, 1.634) >= 20.0);
+
+    // Further apart, they are two short noises: both stay.
+    CHECK (juce::exactlyEqual (highestReduction (clean (twoHalves (0.060), settingsWith (1.0f)), 1.2, 2.0), 0.0f));
+}
+
+TEST_CASE ("le chant devient plus fort : le souffle est jugé d'après le chant d'alors", "[breath]")
+{
+    // Sung softly, then 20 dB louder; the breath that follows is 16 dB
+    // under the loud singing, that is above the soft one.
+    auto in = silence (4.0);
+    auto soft = vowel (0.8);
+    soft.applyGain (0.1f);
+    mixIn (in, soft, 0.2, sampleRate);
+    mixIn (in, vowel (0.8), 1.3, sampleRate);
+    mixIn (in, breath (0.45, 16.0), 2.5, sampleRate);
+
+    const auto out = clean (in, settingsWith (1.0f)).out;
+    CHECK (lossDb (in, out, 2.5, 2.95) >= 20.0);
+    CHECK (sameBetween (in, out, 0.0, 2.2));
+}
+
+TEST_CASE ("allumer, éteindre, Écoute, Quantité en plein souffle : chaque changement glisse", "[breath]")
+{
+    // A steady breath, so that what comes out can be compared with what went in.
+    auto in = silence (3.0);
+    mixIn (in, vowel (0.8), 0.2, sampleRate);
+    mixIn (in, steadyBreath (0.6, 20.0), 1.4, sampleRate);
+    const int foresight = foresightFor (sampleRate);
+    constexpr double changeAt = 1.7;
+
+    const auto changed = [&] (const BreathControl::Settings& before, const BreathControl::Settings& after)
+    {
+        return clean (in, before, 0.5f, sampleRate, [&] (std::int64_t time, BreathControl& control)
+        {
+            if (time == at (changeAt) + foresight)
+                control.setSettings (after);
+        });
+    };
+
+    // How much quieter than the breath the output is, in a window of 1 ms that many ms after the change.
+    const auto lossAfter = [&in] (const Cleaned& cleaned, double milliseconds)
+    {
+        const double from = changeAt + 0.001 * milliseconds - 0.0005;
+        return lossDb (in, cleaned.out, from, from + 0.001);
+    };
+
+    const auto steepest = [] (const Cleaned& cleaned)
+    {
+        float steepestStep = 0.0f;
+
+        for (int i = at (1.45); i < at (1.95); ++i)
+            steepestStep = juce::jmax (steepestStep, std::abs (cleaned.reduction[(size_t) i] - cleaned.reduction[(size_t) i - 1]));
+
+        return steepestStep;
+    };
+
+    const auto on = settingsWith (1.0f), off = settingsWith (1.0f, false, false), listening = settingsWith (1.0f, true);
+
+    SECTION ("éteint : le souffle revient en 10 ms")
+    {
+        const auto cleaned = changed (on, off);
+        CHECK (lossAfter (cleaned, -2.0) >= 30.0);
+        CHECK (lossAfter (cleaned, 5.0) == Approx (6.0).margin (2.0)); // half-way
+        CHECK (lossAfter (cleaned, 12.0) == Approx (0.0).margin (0.01));
+        CHECK (steepest (cleaned) <= 0.5f);
+    }
+
+    SECTION ("allumé : le souffle s'en va en 10 ms")
+    {
+        const auto cleaned = changed (off, on);
+        CHECK (lossAfter (cleaned, -2.0) == Approx (0.0).margin (0.01));
+        CHECK (lossAfter (cleaned, 5.0) == Approx (6.0).margin (2.0));
+        CHECK (lossAfter (cleaned, 12.0) >= 30.0);
+        CHECK (steepest (cleaned) <= 0.5f);
+    }
+
+    SECTION ("Écoute : ce qui est retiré arrive en 5 ms")
+    {
+        const auto cleaned = changed (on, listening);
+        CHECK (lossAfter (cleaned, -2.0) >= 30.0);
+        CHECK (lossAfter (cleaned, 2.5) == Approx (6.0).margin (2.0));
+        CHECK (lossAfter (cleaned, 7.0) <= 0.5);
+    }
+
+    SECTION ("fin d'Écoute : ce qui est retiré s'en va en 5 ms")
+    {
+        const auto cleaned = changed (listening, on);
+        CHECK (lossAfter (cleaned, -2.0) <= 0.5);
+        CHECK (lossAfter (cleaned, 2.5) == Approx (6.0).margin (2.0));
+        CHECK (lossAfter (cleaned, 7.0) >= 30.0);
+    }
+
+    SECTION ("Quantité de 100 à 0, et de 0 à 100 : la réduction glisse")
+    {
+        const auto down = changed (on, settingsWith (0.0f));
+        CHECK (lossAfter (down, -2.0) >= 30.0);
+        CHECK (lossAfter (down, 12.0) == Approx (0.0).margin (0.01));
+        CHECK (steepest (down) <= 0.5f);
+
+        const auto up = changed (settingsWith (0.0f), on);
+        CHECK (lossAfter (up, -2.0) == Approx (0.0).margin (0.01));
+        CHECK (lossAfter (up, 12.0) >= 30.0);
+        CHECK (steepest (up) <= 0.5f);
+    }
+}
