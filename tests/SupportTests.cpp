@@ -8,6 +8,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
 
 using Catch::Approx;
@@ -334,6 +335,34 @@ struct Marker
     int processed = 0;
 };
 
+/** A module that gives the sound back a little late, as one that needs to
+    see a few samples further does. */
+struct LateMarker
+{
+    static constexpr int delay = 5;
+
+    int getDelaySamples() const noexcept { return delay; }
+
+    void hear (float, const VoiceAnalyzer& analyzer) noexcept { lastHeardAt = analyzer.getSampleCount() - 1; }
+
+    void process (const float* in, float* out, int channels) noexcept
+    {
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            out[ch] = kept[(size_t) ch][(size_t) position] + 1000.0f;
+            kept[(size_t) ch][(size_t) position] = in[ch];
+        }
+
+        position = (position + 1) % delay;
+        ++processed;
+        heardWhenFirstProcessed = processed == 1 ? lastHeardAt : heardWhenFirstProcessed;
+    }
+
+    std::array<std::array<float, delay>, 2> kept {};
+    int position = 0, processed = 0;
+    std::int64_t lastHeardAt = -1, heardWhenFirstProcessed = -1;
+};
+
 /** The same, asking for the analysis when it works on the sound. */
 struct MarkerWithAnalysis
 {
@@ -378,6 +407,15 @@ TEST_CASE ("le banc d'essai fait attendre le son comme le plugin", "[support][no
     REQUIRE (times.size() == (size_t) (1000 + foresight));
     CHECK (times.front() == 0);
     CHECK (times.back() == 999 + foresight);
+
+    // A module that keeps the sound for a few samples is handed it that much
+    // sooner: what it gives back is lined up all the same.
+    LateMarker late;
+    const auto lateOut = runCleaner (late, input, sampleRate);
+    CHECK (lateOut.getSample (0, 0) == Approx (1000.0f));
+    CHECK (lateOut.getSample (0, 999) == Approx (1000.999f));
+    CHECK (lateOut.getSample (1, 999) == Approx (999.001f));
+    CHECK (late.heardWhenFirstProcessed == foresight - LateMarker::delay);
 
     // A module that asks for the analysis gets it, as it is when the sound is played.
     MarkerWithAnalysis withAnalysis;

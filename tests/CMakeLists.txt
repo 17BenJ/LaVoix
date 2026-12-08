@@ -7,6 +7,7 @@ FetchContent_MakeAvailable(Catch2)
 add_executable(lavoix_tests
     TestMain.cpp
     AntiPopTests.cpp
+    MouthCleanerTests.cpp
     CleaningTests.cpp
     DeEsserTests.cpp
     EditorTests.cpp

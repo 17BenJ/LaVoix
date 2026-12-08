@@ -1,0 +1,117 @@
+#pragma once
+
+#include "Ahead.h"
+#include "VoiceAnalyzer.h"
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+/** Erases the small noises of the mouth: the click of a tongue, of lips
+    that part, a drop of saliva.
+
+    A click is a spike in the high part of the sound that stands alone: a
+    few milliseconds long, well above everything around it. hear() finds
+    them in the sound as it comes in, a tenth of a second after the fact,
+    once it has seen what follows. Consonants are spikes too, and are left
+    alone: what is followed by a note that starts is the beginning of a
+    word or of a syllable, what comes right after the voice has stopped is
+    the end of a word, and what comes in a row is a creaky voice, not a
+    string of clicks.
+
+    process() works on the sound later, and erases each click in place:
+    under a sung note only the high part goes down for the length of the
+    click, and the note stays whole; elsewhere everything does.
+
+    The sound comes out getDelaySamples() after it went in (2 ms): taking
+    the high part out without bending the rest needs a look a little
+    further. Off, or with no click going by, it comes out bit for bit. */
+class MouthCleaner
+{
+public:
+    static constexpr int maxChannels = 2;
+
+    struct Settings
+    {
+        bool on = true;
+        bool listen = false; // hear only what is being removed
+    };
+
+    /** `foresightSamples`: how long after hear() a sample comes out of
+        process(). process() must be handed each sample getDelaySamples()
+        sooner than that. */
+    void prepare (double sampleRate, int numChannels, int foresightSamples);
+    void reset() noexcept;
+    void setSettings (const Settings&) noexcept;
+
+    /** 0 to 1; read by hear(). 0: nothing is taken for a click. */
+    void setSensitivity (float sensitivity) noexcept;
+
+    /** How long process() keeps the sound. */
+    int getDelaySamples() const noexcept { return delaySamples; }
+
+    /** Once per input sample, right after analyzer.push(). */
+    void hear (float monoSample, const VoiceAnalyzer& analyzer) noexcept;
+
+    /** One sample per channel in; out, the sample of getDelaySamples()
+        ago, clicks erased. */
+    void process (const float* input, float* output, int numChannels) noexcept;
+
+    /** True while a click is being erased. */
+    bool isErasing() const noexcept { return erasing; }
+
+private:
+    /** Second-order filter keeping what lies above its frequency. */
+    struct HighPass
+    {
+        void tune (double sampleRate, double frequencyHz) noexcept;
+        void reset() noexcept { s1 = s2 = 0.0f; }
+
+        float process (float x) noexcept
+        {
+            const float v3 = x - s2;
+            const float v1 = a1 * s1 + a2 * v3;
+            const float v2 = s2 + a2 * s1 + a3 * v3;
+            s1 = 2.0f * v1 - s1;
+            s2 = 2.0f * v2 - s2;
+            return x - damping * v1 - v2;
+        }
+
+        float a1 = 0.0f, a2 = 0.0f, a3 = 0.0f, damping = 0.0f;
+        float s1 = 0.0f, s2 = 0.0f;
+    };
+
+    float slotAt (std::int64_t index) const noexcept;
+    int slotsIn (double seconds) const noexcept;
+    void examine (std::int64_t slot, const VoiceAnalyzer& analyzer) noexcept;
+    void erase (Ahead& where, std::int64_t firstSlot, std::int64_t lastSlot, float amount) noexcept;
+
+    double sampleRate = 48000.0;
+    int foresight = 0, delaySamples = 0;
+    Settings settings;
+    float sensitivity = 0.5f;
+
+    // Listening: the peaks of the high part, a few thousand a second
+    HighPass highPass;
+    float envelope = 0.0f, envelopeFall = 0.0f;
+    int slotLength = 1, inSlot = 0;
+    float slotPeak = 0.0f;
+    std::vector<float> slots; // a power of two long
+    std::int64_t slotCount = 0;
+    int hindsight = 0, localSlots = 1, guardSlots = 1, nearSlots = 1, farSlots = 1;
+    int beforeSamples = 0, afterSamples = 0, edgeSamples = 1;
+    int frameBefore = 0, frameAfterFirst = 0, frameAfterLast = 0, frameAround = 0, frameStep = 1;
+    std::int64_t lastVoice = 0; // the latest instant with a held note, as far as hear() has looked
+
+    // What hear() decided, by input time: how much to take off everything,
+    // and how much off the high part only
+    Ahead everything, highOnly;
+
+    // Erasing
+    std::array<std::vector<float>, maxChannels> kept; // each sample twice, to read a stretch in one go
+    int keptLength = 1, keptPosition = 0;
+    std::vector<float> lowTaps; // what is not the high part: a symmetric low-pass
+    float onMix = 1.0f, onStep = 1.0f;
+    float listenMix = 0.0f, listenStep = 1.0f;
+    bool erasing = false;
+};
