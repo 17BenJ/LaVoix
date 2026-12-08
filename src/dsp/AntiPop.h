@@ -1,0 +1,103 @@
+#pragma once
+
+#include "Ahead.h"
+#include "VoiceAnalyzer.h"
+
+#include <array>
+#include <cstdint>
+
+/** Turns down the thump of a "p" or a "b" blown into the microphone.
+
+    A pop is a burst of very low sound, lower than any note a voice can
+    sing. hear() looks for such bursts in the sound as it comes in;
+    process(), which works on the sound a little later, lowers the bottom of
+    the spectrum while the burst goes by: the cut is in place before its
+    first sample and gone a few hundredths of a second after its last.
+
+    The sung note is left alone: under a note the cut stays below its
+    fundamental, and a held low note or a steady hum starts nothing.
+
+    Off, or with nothing to remove, the output is the input, bit for bit. */
+class AntiPop
+{
+public:
+    static constexpr float maxReductionDb = 24.0f;
+    static constexpr int maxChannels = 2;
+
+    struct Settings
+    {
+        bool on = true;
+        float amount = 0.5f; // 0 to 1: share of the 24 dB
+        bool listen = false; // hear only what is being removed
+    };
+
+    /** `foresightSamples`: how long after hear() a sample comes to process(). */
+    void prepare (double sampleRate, int numChannels, int foresightSamples);
+    void reset() noexcept;
+    void setSettings (const Settings&) noexcept;
+
+    /** Once per input sample, right after analyzer.push(). */
+    void hear (float monoSample, const VoiceAnalyzer& analyzer) noexcept;
+
+    /** The samples heard `foresight` ago in; the same out, pops lowered. */
+    void process (const float* input, float* output, int numChannels, const VoiceAnalyzer& analyzer) noexcept;
+
+    /** The cut being applied below the pop, in dB (0 or more). */
+    float getReductionDb() const noexcept;
+
+private:
+    /** Second-order low-pass, steady however low it is tuned. */
+    struct LowPass
+    {
+        void tune (double sampleRate, double frequencyHz, double q) noexcept;
+        void reset() noexcept { s1 = s2 = 0.0; }
+
+        double process (double x) noexcept
+        {
+            const double v3 = x - s2;
+            const double v1 = a1 * s1 + a2 * v3;
+            const double v2 = s2 + a2 * s1 + a3 * v3;
+            s1 = 2.0 * v1 - s1;
+            s2 = 2.0 * v2 - s2;
+            return v2;
+        }
+
+        double a1 = 0.0, a2 = 0.0, a3 = 0.0;
+        double s1 = 0.0, s2 = 0.0;
+    };
+
+    static float towards (float value, float target, float up, float down) noexcept;
+    float cutoffCoefficient (float frequencyHz) const noexcept;
+    void follow (const VoiceAnalyzer& analyzer) noexcept;
+
+    double sampleRate = 48000.0;
+    int foresight = 0;
+    Settings settings;
+
+    // Listening: the sound below every sung note, and everything
+    std::array<LowPass, 4> depths;
+    float fastCoefficient = 1.0f, slowCoefficient = 1.0f, lingerFactor = 0.0f;
+    float deepEnergy = 0.0f, allEnergy = 0.0f, recentEnergy = 0.0f, usualDeepEnergy = 0.0f;
+
+    // The burst being followed
+    bool bursting = false;
+    float burstPeak = 0.0f, burstBase = 0.0f;
+    int burstAge = 0, longestBurst = 0;
+
+    // What hear() found, by input time
+    Ahead strengths;
+    int seenLate = 0; // how long after an instant its strength is known
+    int lead = 0;     // how long before a burst the cut must be in place
+
+    // Applying
+    float heldStrength = 0.0f;
+    int holdLeft = 0;
+    float opening = 0.0f, openStep = 1.0f, closeStep = 1.0f;
+    float depth = 0.0f, depthTarget = 0.0f, depthStep = 1.0f;
+    float onMix = 1.0f, onStep = 1.0f;
+    float listenMix = 0.0f, listenStep = 1.0f;
+    float cutoff = 0.0f, cutoffTarget = 0.0f, cutoffGlide = 1.0f, openCutoff = 0.0f;
+    int untilFrame = 0, frameEvery = 1;
+    std::array<float, maxChannels> first {}, second {};
+    float gainBelow = 1.0f;
+};

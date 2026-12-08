@@ -45,6 +45,7 @@ target_sources(LaVoix PRIVATE
     src/BuildInfo.cpp
     src/PluginEditor.cpp
     src/PluginProcessor.cpp
+    src/dsp/AntiPop.cpp
     src/dsp/Decimator.cpp
     src/dsp/DeEsser.cpp
     src/dsp/PitchCorrector.cpp
