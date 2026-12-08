@@ -7,8 +7,9 @@
 
 class LaVoixProcessor;
 
-/** The ten creative effects: one tile each, with its on/off switch, and the
-    settings of the selected effect underneath. */
+/** The ten creative effects: one tile each, with its on/off switch (or the
+    word "bientôt" while the effect is not built), and the settings of the
+    selected effect underneath. */
 class EffectsRack final : public juce::Component
 {
 public:

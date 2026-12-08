@@ -1,11 +1,12 @@
 #include "HeaderBar.h"
 
 #include "BuildInfo.h"
+#include "PluginProcessor.h"
 #include "params/ParamIDs.h"
 
 namespace
 {
-const char* const stageNotice = " · étape 3 : nettoyage et autotune actifs, effets créatifs à venir";
+const char* const stageNotice = " · étape 4 sur 7";
 constexpr int sidePadding = 20;
 constexpr int nameWidth = 96;
 constexpr int noticeHeight = 22;
@@ -20,14 +21,25 @@ juce::String shortVersion()
 }
 } // namespace
 
-HeaderBar::HeaderBar (juce::AudioProcessorValueTreeState& state)
-    : inputGain (state, ParamIDs::inGain, theme::text, Knob::LabelPlacement::left),
-      outputGain (state, ParamIDs::outGain, theme::text, Knob::LabelPlacement::left)
+HeaderBar::HeaderBar (LaVoixProcessor& owner)
+    : presetMenu (owner),
+      inputGain (owner.getState(), ParamIDs::inGain, theme::text, Knob::LabelPlacement::left),
+      outputGain (owner.getState(), ParamIDs::outGain, theme::text, Knob::LabelPlacement::left)
 {
+    setComponentID ("header");
     inputMeter.setComponentID ("meterIn");
     outputMeter.setComponentID ("meterOut");
 
-    // Says plainly what this build does and does not do yet.
+    name.setComponentID ("pluginName");
+    name.setText ("LAVOIX", juce::dontSendNotification);
+    name.setFont (theme::font (20.0f, true).withExtraKerningFactor (0.22f));
+    name.setColour (juce::Label::textColourId, theme::text);
+    name.setJustificationType (juce::Justification::centredLeft);
+    name.setMinimumHorizontalScale (1.0f);
+    name.setBorderSize ({});
+    name.setInterceptsMouseClicks (false, false);
+
+    // Says where the plugin stands; the tiles say which effects are still to come.
     notice.setComponentID ("stageNotice");
     notice.setText ("v" + shortVersion() + theme::utf8 (stageNotice), juce::dontSendNotification);
     notice.setFont (theme::valueFont());
@@ -44,9 +56,14 @@ HeaderBar::HeaderBar (juce::AudioProcessorValueTreeState& state)
     buildLabel.setBorderSize ({});
     buildLabel.setInterceptsMouseClicks (false, false);
 
-    for (auto* component : std::initializer_list<juce::Component*> { &notice, &buildLabel, &inputGain, &outputGain,
-                                                                    &inputMeter, &outputMeter })
+    for (auto* component : std::initializer_list<juce::Component*> { &name, &notice, &buildLabel, &presetMenu,
+                                                                    &inputGain, &outputGain, &inputMeter, &outputMeter })
         addAndMakeVisible (component);
+}
+
+void HeaderBar::refresh()
+{
+    presetMenu.refresh();
 }
 
 juce::Rectangle<int> HeaderBar::getNoticeBounds() const
@@ -78,6 +95,10 @@ void HeaderBar::resized()
     place (outputGain, outputMeter);
     place (inputGain, inputMeter);
 
+    presetMenu.setBounds (bounds.removeFromRight (PresetMenu::preferredWidth)
+                                .withSizeKeepingCentre (PresetMenu::preferredWidth, PresetMenu::preferredHeight));
+    name.setBounds (sidePadding, 0, nameWidth, getHeight());
+
     const auto pill = getNoticeBounds();
     notice.setBounds (pill);
     const int labelWidth = juce::GlyphArrangement::getStringWidthInt (buildLabel.getFont(), buildLabel.getText()) + 2;
@@ -86,12 +107,6 @@ void HeaderBar::resized()
 
 void HeaderBar::paint (juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().reduced (sidePadding, 0);
-
-    g.setColour (theme::text);
-    g.setFont (theme::font (20.0f, true).withExtraKerningFactor (0.22f));
-    g.drawText ("LAVOIX", bounds.removeFromLeft (nameWidth), juce::Justification::centredLeft, false);
-
     // The outline of the notice; its text is the label's.
     const auto pill = notice.getBounds().toFloat();
     const float radius = pill.getHeight() * 0.5f;

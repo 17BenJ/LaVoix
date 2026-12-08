@@ -68,6 +68,7 @@ target_sources(LaVoix PRIVATE
     src/ui/MeterBar.cpp
     src/ui/ModuleCatalog.cpp
     src/ui/PitchTrace.cpp
+    src/ui/PresetMenu.cpp
     src/ui/ScaleKeyboard.cpp
     src/ui/Theme.cpp)
 

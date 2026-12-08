@@ -5,6 +5,7 @@
 #include "music/KeyDetector.h"
 #include "music/Scales.h"
 #include "params/ParamIDs.h"
+#include "presets/Presets.h"
 #include "support/Phrases.h"
 #include "support/Take.h"
 #include "ui/AutotunePanel.h"
@@ -13,6 +14,7 @@
 #include "ui/MeterBar.h"
 #include "ui/ModuleCatalog.h"
 #include "ui/PitchTrace.h"
+#include "ui/PresetMenu.h"
 #include "ui/ScaleKeyboard.h"
 
 #include <catch2/catch_approx.hpp>
@@ -536,8 +538,10 @@ TEST_CASE ("à l'ouverture, chaque réglage affiché l'est une seule fois", "[ed
     for (const char* id : autotuneModule().controls)
         expected.insert (id);
 
+    // An effect that is not built yet has no switch on its tile.
     for (const auto& module : effectModules())
-        expected.insert (module.onParam);
+        if (module.ready)
+            expected.insert (module.onParam);
 
     for (const char* id : effectModules()[0].controls)
         expected.insert (id);
@@ -596,8 +600,8 @@ TEST_CASE ("clic sur l'interrupteur d'une tuile : l'effet s'allume sans changer 
     auto editor = openEditor (processor);
     REQUIRE (processor.getSelectedEffect() == 0);
 
-    auto& tile = require<juce::Component> (*editor, juce::String ("tile-") + ParamIDs::rvbOn);
-    auto& power = require<ParamControl> (*editor, ParamIDs::rvbOn);
+    auto& tile = require<juce::Component> (*editor, juce::String ("tile-") + ParamIDs::dblOn);
+    auto& power = require<ParamControl> (*editor, ParamIDs::dblOn);
     REQUIRE (tile.isParentOf (&power));
 
     auto* button = widgetIn<juce::Button> (power);
@@ -606,14 +610,14 @@ TEST_CASE ("clic sur l'interrupteur d'une tuile : l'effet s'allume sans changer 
     button->triggerClick();
     pump();
 
-    CHECK (valueOf (processor, ParamIDs::rvbOn) == Approx (1.0f));
+    CHECK (valueOf (processor, ParamIDs::dblOn) == Approx (1.0f));
     CHECK (button->getToggleState());
     CHECK (processor.getSelectedEffect() == 0);
 
     button->triggerClick();
     pump();
 
-    CHECK (valueOf (processor, ParamIDs::rvbOn) == Approx (0.0f));
+    CHECK (valueOf (processor, ParamIDs::dblOn) == Approx (0.0f));
     CHECK (processor.getSelectedEffect() == 0);
 }
 
@@ -954,16 +958,25 @@ TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", 
         }
     }
 
-    // Every parameter has a control; only the Écoute / Verrou switch is
-    // hand-drawn, and it has its own click test.
+    // Every parameter has a control, but the switches of the effects that
+    // are not built yet; only the Écoute / Verrou switch is hand-drawn, and
+    // it has its own click test.
+    std::set<juce::String> notShownYet;
+
+    for (const auto& module : effectModules())
+        if (! module.ready)
+            notShownYet.insert (module.onParam);
+
     juce::StringArray neverShown;
 
     for (const char* id : ParamIDs::all)
-        if (checked.count (id) == 0)
+        if (checked.count (id) == 0 && notShownYet.count (id) == 0)
             neverShown.add (id);
 
     INFO ("réglages jamais affichés : " << neverShown.joinIntoString (", "));
-    CHECK (checked.size() == ParamIDs::all.size());
+    CHECK (neverShown.isEmpty());
+    CHECK (checked.size() + notShownYet.size() == ParamIDs::all.size());
+    CHECK (notShownYet.size() == 7);
     CHECK (withoutStandardWidget == 1);
 }
 
@@ -1685,15 +1698,16 @@ TEST_CASE ("le libellé de gamme tient toujours dans sa place", "[editor]")
     }
 }
 
-TEST_CASE ("le bandeau annonce l'étape 3", "[editor]")
+TEST_CASE ("la notice dit l'étape", "[editor]")
 {
     LaVoixProcessor processor;
     auto editor = openEditor (processor);
     auto& notice = require<juce::Label> (*editor, "stageNotice");
 
-    CHECK (juce::String (buildInfo::version()) == "0.3.0");
-    CHECK (notice.getText() == utf8 ("v0.3 · étape 3 : nettoyage et autotune actifs, effets créatifs à venir"));
-    CHECK_FALSE (notice.getText().contains (utf8 ("pas encore traité")));
+    // The first two numbers of the version, then where the plugin stands.
+    const auto numbers = juce::StringArray::fromTokens (buildInfo::version(), ".", "");
+    REQUIRE (numbers.size() == 3);
+    CHECK (notice.getText() == "v" + numbers[0] + "." + numbers[1] + utf8 (" · étape 4 sur 7"));
 
     // Fully shown, and clear of the build code to its right.
     CHECK (visibleWithin (*editor, notice));
@@ -2280,4 +2294,315 @@ TEST_CASE ("la colonne Nettoyage se dessine, à toutes les tailles de fenêtre",
             CHECK (pixelsOf (panel, theme::cleaning) > 50);
         }
     }
+}
+
+//==============================================================================
+// Stage 4: the presets in the top strip, and the effects still to come.
+namespace
+{
+int presetNamed (const char* name)
+{
+    const int index = presets::indexOf (name);
+    INFO ("preset " << name);
+    REQUIRE (index >= 0);
+    return index;
+}
+
+const char* const builtEffects[] = { ParamIDs::harmOn, ParamIDs::dblOn, ParamIDs::fmtOn };
+const char* const effectsToCome[] = { ParamIDs::satOn, ParamIDs::lofiOn, ParamIDs::modOn, ParamIDs::stutOn,
+                                      ParamIDs::revOn, ParamIDs::dlyOn, ParamIDs::rvbOn };
+} // namespace
+
+TEST_CASE ("le bandeau montre le preset en cours", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& menu = require<PresetMenu> (*editor, "presetMenu");
+
+    CHECK (visibleWithin (*editor, menu));
+    CHECK (menu.getShownText() == utf8 ("Par défaut"));
+    CHECK (menu.getTitle().isNotEmpty());
+}
+
+TEST_CASE ("choisir un preset dans le menu l'applique et l'affiche", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& menu = require<PresetMenu> (*editor, "presetMenu");
+
+    menu.choose (presetNamed ("Hard-tune"));
+
+    CHECK (processor.getPresetIndex() == presetNamed ("Hard-tune"));
+    CHECK (valueOf (processor, ParamIDs::tuneSpeed) == Approx (100.0f));
+    CHECK (valueOf (processor, ParamIDs::tuneHuman) == Approx (0.0f));
+    CHECK (menu.getShownText() == "Hard-tune");
+
+    // The knobs of the window followed.
+    pump();
+    CHECK (require<ParamControl> (*editor, ParamIDs::tuneSpeed).getValueText() == "100 %");
+
+    // A line that does not exist changes nothing.
+    menu.choose (-1);
+    menu.choose (99);
+    CHECK (menu.getShownText() == "Hard-tune");
+}
+
+TEST_CASE ("un réglage de style changé à la main ajoute (modifié)", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& menu = require<PresetMenu> (*editor, "presetMenu");
+    menu.choose (presetNamed ("Hard-tune"));
+
+    // The input gain belongs to the take, not to the style.
+    require<ParamControl> (*editor, ParamIDs::inGain).setValueFromUser (3.0f);
+    pump();
+    CHECK (menu.getShownText() == "Hard-tune");
+
+    require<ParamControl> (*editor, ParamIDs::tuneSpeed).setValueFromUser (80.0f);
+    pump();
+    CHECK (menu.getShownText() == utf8 ("Hard-tune (modifié)"));
+    CHECK (menu.getTickedItem() == presetNamed ("Hard-tune"));
+
+    // Put back by hand: it is the preset again.
+    require<ParamControl> (*editor, ParamIDs::tuneSpeed).setValueFromUser (100.0f);
+    pump();
+    CHECK (menu.getShownText() == "Hard-tune");
+
+    // An automation that moves a style setting shows as well.
+    setValue (processor, ParamIDs::fmtOn, 1.0f);
+    pump();
+    CHECK (menu.getShownText() == utf8 ("Hard-tune (modifié)"));
+}
+
+TEST_CASE ("le menu liste tous les presets, celui en cours coché", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& menu = require<PresetMenu> (*editor, "presetMenu");
+
+    const auto lines = menu.getItemTexts();
+    REQUIRE (lines.size() == (int) presets::all().size());
+    CHECK (lines.size() == 9);
+
+    for (int i = 0; i < lines.size(); ++i)
+        CHECK (lines[i] == utf8 (presets::all()[(size_t) i].name));
+
+    CHECK (menu.getTickedItem() == 0);
+
+    menu.choose (presetNamed ("Robot"));
+    CHECK (menu.getTickedItem() == presetNamed ("Robot"));
+
+    // The list never carries the mark: it names presets, not the state of the knobs.
+    setValue (processor, ParamIDs::tuneSpeed, 12.0f);
+    pump();
+
+    for (const auto& line : menu.getItemTexts())
+        CHECK_FALSE (line.contains (utf8 ("modifié")));
+}
+
+TEST_CASE ("le menu suit un preset venu d'ailleurs", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& menu = require<PresetMenu> (*editor, "presetMenu");
+
+    processor.applyPreset (presetNamed ("Voix grave"));
+    pump();
+    CHECK (menu.getShownText() == "Voix grave");
+    CHECK (menu.getTickedItem() == presetNamed ("Voix grave"));
+
+    // A project loaded while the window is open.
+    LaVoixProcessor other;
+    other.applyPreset (presetNamed ("Chœur large"));
+    setValue (other, ParamIDs::harmWidth, 20.0f);
+    juce::MemoryBlock project;
+    other.getStateInformation (project);
+    processor.setStateInformation (project.getData(), (int) project.getSize());
+    pump();
+    CHECK (menu.getShownText() == utf8 ("Chœur large (modifié)"));
+}
+
+TEST_CASE ("le texte le plus long du menu tient dans sa case", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& menu = require<PresetMenu> (*editor, "presetMenu");
+
+    for (int index = 0; index < (int) presets::all().size(); ++index)
+    {
+        menu.choose (index);
+        setValue (processor, ParamIDs::rvbMix, 99.0f); // modified, whatever the preset
+        pump();
+
+        INFO (menu.getShownText());
+        CHECK (menu.getShownText().endsWith (utf8 ("(modifié)")));
+        CHECK (menu.getTextBounds().getWidth() >= juce::GlyphArrangement::getStringWidthInt (theme::labelFont(), menu.getShownText()));
+        CHECK (menu.getLocalBounds().contains (menu.getTextBounds()));
+    }
+}
+
+TEST_CASE ("les effets pas encore construits sont marqués bientôt", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+
+    for (const char* id : effectsToCome)
+    {
+        INFO ("effet " << id);
+        auto& tile = require<juce::Component> (*editor, juce::String ("tile-") + id);
+        auto& mention = require<juce::Label> (*editor, juce::String ("soon-") + id);
+
+        CHECK (tile.isParentOf (&mention));
+        CHECK (visibleWithin (*editor, mention));
+        CHECK (mention.getText() == utf8 ("bientôt"));
+        CHECK (tile.getLocalBounds().contains (mention.getBounds()));
+        CHECK_FALSE (shown (*editor, id)); // no switch to click
+    }
+
+    for (const char* id : builtEffects)
+    {
+        INFO ("effet " << id);
+        auto& tile = require<juce::Component> (*editor, juce::String ("tile-") + id);
+        auto& power = require<ParamControl> (*editor, id);
+
+        CHECK (tile.isParentOf (&power));
+        CHECK (visibleWithin (*editor, power));
+        CHECK_FALSE (shown (*editor, juce::String ("soon-") + id));
+    }
+
+    // The catalogue says which is which.
+    for (const auto& module : effectModules())
+    {
+        const bool built = std::find_if (std::begin (builtEffects), std::end (builtEffects), [&module] (const char* id)
+                                         { return juce::String (id) == module.onParam; }) != std::end (builtEffects);
+        INFO (module.name);
+        CHECK (module.ready == built);
+    }
+
+    for (const auto& module : cleaningModules())
+        CHECK (module.ready);
+
+    CHECK (autotuneModule().ready);
+}
+
+TEST_CASE ("un effet à venir se choisit quand même, ses réglages estompés", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+
+    auto& tile = require<juce::Component> (*editor, juce::String ("tile-") + ParamIDs::rvbOn);
+    click (tile, { 12.0f, tile.getHeight() * 0.5f });
+    CHECK (processor.getSelectedEffect() == 9);
+
+    // Anywhere on the tile: there is no switch on it to take the click.
+    processor.setSelectedEffect (0);
+    pump();
+    click (tile, { tile.getWidth() - 12.0f, tile.getHeight() * 0.5f });
+    CHECK (processor.getSelectedEffect() == 9);
+    CHECK (valueOf (processor, ParamIDs::rvbOn) == Approx (0.0f));
+
+    auto& mix = require<ParamControl> (*editor, ParamIDs::rvbMix);
+    CHECK (visibleWithin (*editor, mix));
+    CHECK (mix.getAlpha() == Approx (theme::offAlpha).margin (0.01));
+
+    // Its switch left on by an older project or an automation: it does
+    // nothing yet, and the settings stay faint.
+    setValue (processor, ParamIDs::rvbOn, 1.0f);
+    pump();
+    CHECK (require<ParamControl> (*editor, ParamIDs::rvbMix).getAlpha() == Approx (theme::offAlpha).margin (0.01));
+
+    // The settings can still be prepared.
+    mix.setValueFromUser (42.0f);
+    CHECK (valueOf (processor, ParamIDs::rvbMix) == Approx (42.0f));
+}
+
+TEST_CASE ("les réglages des Harmonies sont rangés voix par voix", "[editor]")
+{
+    const char* const order[] = { ParamIDs::harm1Int, ParamIDs::harm1Lvl, ParamIDs::harm2Int, ParamIDs::harm2Lvl,
+                                  ParamIDs::harm3Int, ParamIDs::harm3Lvl, ParamIDs::harmWidth };
+
+    const auto& listed = effectModules()[0].controls;
+    REQUIRE (listed.size() == std::size (order));
+
+    for (size_t i = 0; i < std::size (order); ++i)
+        CHECK (juce::String (listed[i]) == juce::String (order[i]));
+
+    LaVoixProcessor processor;
+    REQUIRE (processor.getSelectedEffect() == 0);
+    auto editor = openEditor (processor);
+
+    for (const int width : { 720, 960, 1440 })
+    {
+        editor->setSize (width, width * 600 / 960);
+        pump();
+        INFO ("fenêtre de " << width << " px");
+
+        int previousRight = std::numeric_limits<int>::min();
+
+        for (const char* id : order)
+        {
+            auto& control = require<ParamControl> (*editor, id);
+            auto* rack = control.getParentComponent();
+            REQUIRE (rack != nullptr);
+            INFO ("réglage " << id);
+
+            // From left to right, on one line, none over its neighbour, all inside the panel.
+            CHECK (control.getX() >= previousRight);
+            CHECK (rack->getLocalBounds().contains (control.getBounds()));
+            CHECK (control.getWidth() >= 80);
+            CHECK (control.getY() == require<ParamControl> (*editor, order[0]).getY());
+            previousRight = control.getRight();
+        }
+    }
+}
+
+TEST_CASE ("rien ne se chevauche dans le bandeau", "[editor]")
+{
+    LaVoixProcessor processor;
+    processor.applyPreset (presetNamed ("Voix d'hélium"));
+    setValue (processor, ParamIDs::rvbMix, 99.0f); // the longest text the menu can show
+    auto editor = openEditor (processor);
+
+    const char* const parts[] = { "pluginName", "stageNotice", "buildId", "presetMenu",
+                                  ParamIDs::inGain, "meterIn", ParamIDs::outGain, "meterOut" };
+
+    for (const int width : { 720, 960, 1440 })
+    {
+        editor->setSize (width, width * 600 / 960);
+        pump();
+        INFO ("fenêtre de " << width << " px");
+
+        auto& header = require<juce::Component> (*editor, "header");
+        std::vector<juce::Rectangle<int>> boxes;
+
+        for (const char* id : parts)
+        {
+            auto& part = require<juce::Component> (*editor, id);
+            INFO ("élément " << id);
+            CHECK (visibleWithin (*editor, part));
+            REQUIRE (header.isParentOf (&part));
+
+            const auto box = header.getLocalArea (&part, part.getLocalBounds());
+            CHECK_FALSE (box.isEmpty());
+            CHECK (header.getLocalBounds().contains (box));
+            boxes.push_back (box);
+        }
+
+        for (size_t a = 0; a < boxes.size(); ++a)
+            for (size_t b = a + 1; b < boxes.size(); ++b)
+            {
+                INFO (parts[a] << " et " << parts[b]);
+                CHECK_FALSE (boxes[a].intersects (boxes[b]));
+            }
+
+        // From left to right: the name, the notice, the build code, the presets, the gains.
+        for (size_t i = 0; i + 1 < boxes.size(); ++i)
+            CHECK (boxes[i].getRight() <= boxes[i + 1].getX());
+    }
+
+    // The name is written in full.
+    auto& name = require<juce::Label> (*editor, "pluginName");
+    CHECK (name.getText() == "LAVOIX");
+    CHECK (name.getWidth() >= juce::GlyphArrangement::getStringWidthInt (name.getFont(), name.getText()));
 }

@@ -13,6 +13,7 @@ struct ModuleDef
     const char* name;
     const char* onParam;
     std::vector<const char*> controls;
+    bool ready = true; // false: not built yet; the window marks it "bientôt"
 };
 
 inline constexpr int numEffects = 10;

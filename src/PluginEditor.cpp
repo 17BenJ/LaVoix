@@ -18,7 +18,7 @@ constexpr int heightFor (int width)
 LaVoixEditor::LaVoixEditor (LaVoixProcessor& ownerToUse)
     : juce::AudioProcessorEditor (ownerToUse),
       owner (ownerToUse),
-      header (ownerToUse.getState()),
+      header (ownerToUse),
       cleaning (ownerToUse),
       autotune (ownerToUse),
       effects (ownerToUse)
@@ -80,6 +80,7 @@ void LaVoixEditor::resized()
 
 void LaVoixEditor::refresh()
 {
+    header.refresh();
     cleaning.refresh();
     autotune.refresh();
     effects.refresh();

@@ -1,11 +1,12 @@
 // Renders the LaVoix window to a PNG file without a host, so that its look
 // can be checked (and shown on the download page) from a plain command line.
 //
-//   lavoix_snapshot <output.png> [effect index 0-9] [demo] [line=0-3] [width=720-1440]
+//   lavoix_snapshot <output.png> [effect index 0-9] [demo] [line=0-3] [width=720-1440] [preset=0-8]
 //
 // "demo" switches a few modules on and sings a phrase to the plugin, so that
 // the picture shows it at work. "line" chooses the line of the cleaning
-// column, "width" the width of the window.
+// column, "width" the width of the window, "preset" the preset in place (its
+// rank in the menu).
 
 #include "BuildInfo.h"
 #include "PluginProcessor.h"
@@ -31,10 +32,12 @@ void applyDemoState (LaVoixProcessor& processor)
     set (processor, ParamIDs::tuneScale, 1.0f); // Mineure
     set (processor, ParamIDs::tuneLock, 1.0f);
     set (processor, ParamIDs::harmOn, 1.0f);
-    set (processor, ParamIDs::dlyOn, 1.0f);
-    set (processor, ParamIDs::rvbOn, 1.0f);
+    set (processor, ParamIDs::dblOn, 1.0f);
     set (processor, ParamIDs::inGain, 3.0f);
+}
 
+void singDemoPhrase (LaVoixProcessor& processor)
+{
     processor.setRateAndBufferSizeDetails (48000.0, 512);
     processor.prepareToPlay (48000.0, 512);
 
@@ -73,7 +76,7 @@ int main (int argc, char* argv[])
 {
     if (argc < 2)
     {
-        std::cerr << "usage: lavoix_snapshot <output.png> [effect index 0-9] [demo] [line=0-3] [width=720-1440]\n";
+        std::cerr << "usage: lavoix_snapshot <output.png> [effect index 0-9] [demo] [line=0-3] [width=720-1440] [preset=0-8]\n";
         return 1;
     }
 
@@ -84,6 +87,7 @@ int main (int argc, char* argv[])
         processor.setSelectedEffect (juce::String (argv[2]).getIntValue());
 
     bool demo = false;
+    int preset = -1;
 
     for (int i = 3; i < argc; ++i)
     {
@@ -95,10 +99,19 @@ int main (int argc, char* argv[])
             processor.setSelectedCleaner (argument.fromFirstOccurrenceOf ("=", false, false).getIntValue());
         else if (argument.startsWith ("width="))
             processor.setEditorWidth (argument.fromFirstOccurrenceOf ("=", false, false).getIntValue());
+        else if (argument.startsWith ("preset="))
+            preset = argument.fromFirstOccurrenceOf ("=", false, false).getIntValue();
     }
 
+    // The demo's own settings first: a preset chosen after them is shown as it is, not as modified.
     if (demo)
         applyDemoState (processor);
+
+    if (preset >= 0)
+        processor.applyPreset (preset);
+
+    if (demo)
+        singDemoPhrase (processor);
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
 

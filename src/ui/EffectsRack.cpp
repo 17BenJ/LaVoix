@@ -11,6 +11,8 @@ constexpr int tileGap = 8;
 constexpr int tilesPerRow = 5;
 constexpr int maxControlWidth = 128;
 const char* const title = "EFFETS CRÉATIFS";
+const char* const soonText = "bientôt";
+constexpr int soonWidth = 52;
 } // namespace
 
 //==============================================================================
@@ -19,17 +21,35 @@ class EffectsRack::Tile final : public juce::Component
 public:
     Tile (juce::AudioProcessorValueTreeState& state, const ModuleDef& module)
         : name (theme::utf8 (module.name)),
+          ready (module.ready),
           onValue (*state.getRawParameterValue (module.onParam)),
           power (state, module.onParam, theme::effects, SwitchControl::LabelPlacement::none)
     {
         setComponentID (juce::String ("tile-") + module.onParam);
         setTitle (name);
-        addAndMakeVisible (power);
+
+        if (ready)
+        {
+            addAndMakeVisible (power);
+            return;
+        }
+
+        // Not built yet: no switch to click, and a word that says so.
+        soon.setComponentID (juce::String ("soon-") + module.onParam);
+        soon.setText (theme::utf8 (soonText), juce::dontSendNotification);
+        soon.setFont (theme::valueFont());
+        soon.setColour (juce::Label::textColourId, theme::textDim);
+        soon.setJustificationType (juce::Justification::centredRight);
+        soon.setBorderSize ({});
+        soon.setInterceptsMouseClicks (false, false);
+        addAndMakeVisible (soon);
+        setDescription (theme::utf8 (soonText));
     }
 
     std::function<void()> onSelect;
 
-    bool isOn() const { return onValue.load() > 0.5f; }
+    /** Whether the effect is heard: built, and switched on. */
+    bool isOn() const { return ready && onValue.load() > 0.5f; }
 
     void refresh (bool selectedNow)
     {
@@ -46,6 +66,7 @@ public:
     void resized() override
     {
         power.setBounds (getLocalBounds().removeFromRight (46).reduced (4, 0));
+        soon.setBounds (getLocalBounds().withTrimmedRight (10).removeFromRight (soonWidth));
     }
 
     void paint (juce::Graphics& g) override
@@ -57,9 +78,9 @@ public:
         g.setColour (selected ? theme::effects : theme::border);
         g.drawRoundedRectangle (bounds.reduced (selected ? 0.75f : 0.5f), 6.0f, selected ? 1.5f : 1.0f);
 
-        g.setColour (isOn() ? theme::text : theme::textDim);
+        g.setColour (isOn() ? theme::text : theme::textDim.withMultipliedAlpha (ready ? 1.0f : 0.7f));
         g.setFont (theme::font (13.0f, selected));
-        g.drawText (name, getLocalBounds().withTrimmedLeft (12).withTrimmedRight (48),
+        g.drawText (name, getLocalBounds().withTrimmedLeft (12).withTrimmedRight (ready ? 48 : soonWidth + 12),
                     juce::Justification::centredLeft, false);
     }
 
@@ -71,8 +92,10 @@ public:
 
 private:
     const juce::String name;
+    const bool ready;
     std::atomic<float>& onValue;
     SwitchControl power;
+    juce::Label soon;
     bool selected = false;
     int shownOn = -1;
 };
@@ -166,7 +189,8 @@ void EffectsRack::refresh()
     for (int i = 0; i < tiles.size(); ++i)
         tiles[i]->refresh (i == selected);
 
-    // The settings of an effect that is switched off stay visible but faint.
+    // The settings of an effect that is switched off, or not built yet,
+    // stay visible but faint.
     const int stateNow = tiles[selected]->isOn() ? 1 : 0;
 
     if (stateNow != shownDetailState)
