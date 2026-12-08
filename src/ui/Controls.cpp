@@ -337,11 +337,9 @@ LocalSwitch::LocalSwitch (const juce::String& id, const juce::String& labelToSho
     button.setTitle (label);
     button.setToggleState (get(), juce::dontSendNotification);
 
-    button.onClick = [this]
-    {
-        set (button.getToggleState());
-        refresh(); // what was asked may not be what was granted
-    };
+    // What was asked may not be what was granted: whoever owns the switch
+    // calls refresh() as the window goes along.
+    button.onClick = [this] { set (button.getToggleState()); };
 
     addAndMakeVisible (button);
 }

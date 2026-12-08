@@ -23,6 +23,7 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 
 using Catch::Approx;
@@ -2147,6 +2148,48 @@ TEST_CASE ("relâcher la souris hors d'une ligne du nettoyage ne la choisit pas"
     row.mouseUp (event (inside, juce::ModifierKeys()));
     pump();
     CHECK (processor.getSelectedCleaner() == 2);
+}
+
+TEST_CASE ("la ligne choisie du nettoyage se voit : son contour prend la couleur de la colonne", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& first = require<juce::Component> (*editor, "cleaner-0");
+    auto& third = require<juce::Component> (*editor, "cleaner-2");
+
+    // The left third of a line: its name and its border, neither its bar nor its switch.
+    const auto left = [] (juce::Component& row) { return row.getLocalBounds().withWidth (row.getWidth() / 3); };
+
+    REQUIRE (processor.getSelectedCleaner() == 0);
+    CHECK (pixelsOf (first, theme::cleaning, left (first)) > 20);
+    CHECK (pixelsOf (third, theme::cleaning, left (third)) == 0);
+
+    click (third, { 12.0f, third.getHeight() * 0.5f });
+    CHECK (pixelsOf (first, theme::cleaning, left (first)) == 0);
+    CHECK (pixelsOf (third, theme::cleaning, left (third)) > 20);
+}
+
+TEST_CASE ("un bouton seul sur sa ligne du nettoyage ne s'étire pas sur toute la largeur", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
+
+    // The anti-pop and the mouth have one knob each: it keeps the size of a knob.
+    const std::pair<int, const char*> alone[] = { { 1, ParamIDs::popAmount }, { 3, ParamIDs::mouthSens } };
+
+    for (const auto& [line, knob] : alone)
+    {
+        INFO ("bouton " << knob);
+        auto& row = require<juce::Component> (panel, "cleaner-" + juce::String (line));
+        click (row, { 12.0f, row.getHeight() * 0.5f });
+
+        auto& control = require<juce::Component> (panel, knob);
+        REQUIRE (control.isVisible());
+        CHECK (control.getWidth() <= 100);
+        CHECK (control.getWidth() >= 60);
+        CHECK (control.getBounds().getCentreX() == Approx (panel.getWidth() / 2).margin (2));
+    }
 }
 
 TEST_CASE ("les témoins du nettoyage suivent ce que les modules retirent", "[editor]")
