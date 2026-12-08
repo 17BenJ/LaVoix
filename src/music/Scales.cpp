@@ -70,6 +70,39 @@ bool contains (Mask mask, int note)
     return (mask & (1u << pitchClass (note))) != 0;
 }
 
+int harmonyNote (int note, Interval interval, Mask mask)
+{
+    // For each interval, the distances tried in turn, in semitones; 0 ends the list.
+    static constexpr int third[]  = { 4, 3, 5, 2, 0 };
+    static constexpr int fourth[] = { 5, 6, 4, 0 };
+    static constexpr int fifth[]  = { 7, 6, 8, 0 };
+    static constexpr int sixth[]  = { 9, 8, 10, 7, 0 };
+    static constexpr int octave[] = { 12, 0 };
+
+    const int* steps = octave;
+    int direction = 1;
+
+    switch (interval)
+    {
+        case Interval::octaveDown: direction = -1; break;
+        case Interval::sixthDown:  direction = -1; steps = sixth; break;
+        case Interval::fifthDown:  direction = -1; steps = fifth; break;
+        case Interval::fourthDown: direction = -1; steps = fourth; break;
+        case Interval::thirdDown:  direction = -1; steps = third; break;
+        case Interval::thirdUp:    steps = third; break;
+        case Interval::fourthUp:   steps = fourth; break;
+        case Interval::fifthUp:    steps = fifth; break;
+        case Interval::sixthUp:    steps = sixth; break;
+        case Interval::octaveUp:   break;
+    }
+
+    for (const int* step = steps; *step != 0; ++step)
+        if (contains (mask, note + direction * *step))
+            return note + direction * *step;
+
+    return note + direction * steps[0];
+}
+
 juce::String noteName (int note)
 {
     static const char* const names[12] = { "Do", "Do♯", "Ré", "Mi♭", "Mi", "Fa",

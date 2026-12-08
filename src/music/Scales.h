@@ -41,6 +41,31 @@ Mask toggled (Mask mask, int note);
 
 bool contains (Mask mask, int note);
 
+/** What a harmony sings with the voice. Same order as the choices of the
+    harm1Int, harm2Int and harm3Int parameters. */
+enum class Interval
+{
+    octaveDown,
+    sixthDown,
+    fifthDown,
+    fourthDown,
+    thirdDown,
+    thirdUp,
+    fourthUp,
+    fifthUp,
+    sixthUp,
+    octaveUp
+};
+
+inline constexpr int numIntervals = 10;
+
+/** The note that sings `interval` with `note` (a MIDI note number) inside
+    the scale: a third is three or four semitones away, whichever the scale
+    has; in a scale with gaps, the nearest note it has. With every note in
+    the scale the intervals are fixed: major third, fourth, fifth, major
+    sixth, octave. Never further than an octave, never the note itself. */
+int harmonyNote (int note, Interval interval, Mask mask);
+
 /** "Do", "Do♯", "Ré", "Mi♭", … */
 juce::String noteName (int note);
 

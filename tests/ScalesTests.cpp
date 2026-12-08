@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <bitset>
+#include <cstdlib>
 
 using scales::Mask;
 using scales::Type;
@@ -142,4 +143,115 @@ TEST_CASE ("les listes Tonique et Gamme du plugin suivent scales", "[scales]")
 
     for (int type = 0; type < scales::numTypes; ++type)
         CHECK (scale->choices[type] == scales::typeName ((Type) type));
+}
+
+//==============================================================================
+// The note a harmony sings
+
+using scales::Interval;
+
+TEST_CASE ("une tierce au-dessus reste dans la gamme", "[scales][harmonie]")
+{
+    const Mask doMajeur = scales::maskFor (0, Type::major, 0);
+    CHECK (scales::harmonyNote (60, Interval::thirdUp, doMajeur) == 64);
+    CHECK (scales::harmonyNote (62, Interval::thirdUp, doMajeur) == 65);
+    CHECK (scales::harmonyNote (64, Interval::thirdUp, doMajeur) == 67);
+    CHECK (scales::harmonyNote (71, Interval::thirdUp, doMajeur) == 74);
+
+    const Mask laMineur = scales::maskFor (9, Type::minor, 0);
+    CHECK (scales::harmonyNote (57, Interval::thirdUp, laMineur) == 60);
+    CHECK (scales::harmonyNote (59, Interval::thirdUp, laMineur) == 62);
+}
+
+TEST_CASE ("quarte, quinte et sixte prennent la note de la gamme la plus proche de l'intervalle", "[scales][harmonie]")
+{
+    const Mask doMajeur = scales::maskFor (0, Type::major, 0);
+    CHECK (scales::harmonyNote (60, Interval::fourthUp, doMajeur) == 65);
+    CHECK (scales::harmonyNote (65, Interval::fourthUp, doMajeur) == 71); // Fa → Si
+    CHECK (scales::harmonyNote (60, Interval::fifthUp, doMajeur) == 67);
+    CHECK (scales::harmonyNote (71, Interval::fifthUp, doMajeur) == 77);  // Si → Fa
+    CHECK (scales::harmonyNote (60, Interval::sixthUp, doMajeur) == 69);
+    CHECK (scales::harmonyNote (64, Interval::sixthUp, doMajeur) == 72);
+}
+
+TEST_CASE ("les intervalles vers le bas sont les mêmes à l'envers", "[scales][harmonie]")
+{
+    const Mask doMajeur = scales::maskFor (0, Type::major, 0);
+    CHECK (scales::harmonyNote (60, Interval::thirdDown, doMajeur) == 57);
+    CHECK (scales::harmonyNote (64, Interval::thirdDown, doMajeur) == 60);
+    CHECK (scales::harmonyNote (65, Interval::fourthDown, doMajeur) == 60);
+    CHECK (scales::harmonyNote (67, Interval::fifthDown, doMajeur) == 60);
+    CHECK (scales::harmonyNote (69, Interval::sixthDown, doMajeur) == 60);
+    CHECK (scales::harmonyNote (60, Interval::octaveDown, doMajeur) == 48);
+}
+
+TEST_CASE ("en chromatique, les intervalles sont fixes", "[scales][harmonie]")
+{
+    const int expected[scales::numIntervals] = { -12, -9, -7, -5, -4, 4, 5, 7, 9, 12 };
+
+    for (int interval = 0; interval < scales::numIntervals; ++interval)
+        for (int note = 48; note < 72; ++note)
+            CHECK (scales::harmonyNote (note, (Interval) interval, scales::allNotes) == note + expected[interval]);
+}
+
+TEST_CASE ("dans une gamme à trous, la note la plus proche de l'intervalle", "[scales][harmonie]")
+{
+    // La Do Ré Mi Sol: neither Fa♯ nor Fa above Ré, so Sol.
+    const Mask pentatonique = scales::maskFor (9, Type::minorPentatonic, 0);
+    CHECK (scales::harmonyNote (62, Interval::thirdUp, pentatonique) == 67);
+}
+
+TEST_CASE ("une gamme à une seule note ne fait rien planter", "[scales][harmonie]")
+{
+    const Mask doSeul = 1;
+    CHECK (scales::harmonyNote (60, Interval::thirdUp, doSeul) == 64);
+
+    for (int interval = 0; interval < scales::numIntervals; ++interval)
+    {
+        for (int note = 0; note < 128; ++note)
+        {
+            const int harmony = scales::harmonyNote (note, (Interval) interval, doSeul);
+            CHECK (std::abs (harmony - note) <= 12);
+            CHECK (harmony != note);
+        }
+    }
+}
+
+TEST_CASE ("une note hors de la gamme trouve quand même son harmonie dans la gamme", "[scales][harmonie]")
+{
+    const Mask doMajeur = scales::maskFor (0, Type::major, 0);
+    CHECK (scales::harmonyNote (61, Interval::thirdUp, doMajeur) == 65);
+}
+
+TEST_CASE ("dans une gamme, une harmonie est toujours une note de la gamme", "[scales][harmonie]")
+{
+    for (const Type type : keyedTypes)
+    {
+        for (int key = 0; key < 12; ++key)
+        {
+            const Mask mask = scales::maskFor (key, type, 0);
+
+            for (int interval = 0; interval < scales::numIntervals; ++interval)
+                for (int note = 36; note < 96; ++note)
+                    if (scales::contains (mask, note))
+                        CHECK (scales::contains (mask, scales::harmonyNote (note, (Interval) interval, mask)));
+        }
+    }
+}
+
+TEST_CASE ("les listes Voix 1, 2 et 3 du plugin suivent scales", "[scales][harmonie]")
+{
+    LaVoixProcessor processor;
+
+    for (const char* id : { ParamIDs::harm1Int, ParamIDs::harm2Int, ParamIDs::harm3Int })
+    {
+        auto* choice = dynamic_cast<juce::AudioParameterChoice*> (processor.getState().getParameter (id));
+        REQUIRE (choice != nullptr);
+        REQUIRE (choice->choices.size() == scales::numIntervals);
+        CHECK (choice->choices[(int) Interval::octaveDown] == juce::String::fromUTF8 ("Octave ↓"));
+        CHECK (choice->choices[(int) Interval::thirdDown] == juce::String::fromUTF8 ("Tierce ↓"));
+        CHECK (choice->choices[(int) Interval::thirdUp] == juce::String::fromUTF8 ("Tierce ↑"));
+        CHECK (choice->choices[(int) Interval::fifthUp] == juce::String::fromUTF8 ("Quinte ↑"));
+        CHECK (choice->choices[(int) Interval::octaveUp] == juce::String::fromUTF8 ("Octave ↑"));
+    }
 }
