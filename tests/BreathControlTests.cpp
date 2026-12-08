@@ -99,6 +99,15 @@ juce::AudioBuffer<float> room (double seconds, double levelDbfs, double rate = s
     return noise;
 }
 
+/** Room noise of the kind a breath is made of (a fan), at `levelDbfs`. */
+juce::AudioBuffer<float> fan (double seconds, double levelDbfs, double rate = sampleRate, juce::uint32 seed = 12)
+{
+    auto noise = testing::detail::bandNoise (rate, at (seconds, rate), 300.0, 3500.0, 2, 3, seed);
+    const double level = levelDb (noise.getReadPointer (0), noise.getNumSamples());
+    noise.applyGain (juce::Decibels::decibelsToGain ((float) (levelDbfs - level)));
+    return noise;
+}
+
 juce::AudioBuffer<float> silence (double seconds, double rate = sampleRate)
 {
     juce::AudioBuffer<float> sound (1, at (seconds, rate));
@@ -753,6 +762,41 @@ TEST_CASE ("après un silence numérique, le bruit de la salle est appris en que
 
     // ...and the breath goes down to it, no lower.
     CHECK (levelBetween (cleaned.out, 7.0, 7.45) == Approx (-60.0).margin (3.0));
+}
+
+TEST_CASE ("un silence numérique coupé dans la prise ne fait pas oublier la salle", "[breath]")
+{
+    // A take in a room with a fan, which the first two words let the module
+    // learn. Then nothing at all - half a second where the take was cut,
+    // four seconds between two clips - and the take goes on: words, pauses,
+    // a breath.
+    for (const double nothing : { 0.5, 4.0 })
+        for (const float sensitivity : { 0.5f, 1.0f })
+        {
+            INFO (nothing << " s de silence, Sensibilité " << sensitivity);
+            const double again = 3.5 + nothing;
+            auto in = fan (again + 6.0, -60.0);
+            in.clear (at (3.5), at (nothing));
+
+            for (const double word : { 0.2, 2.0, again + 0.5, again + 2.0 })
+                mixIn (in, vowel (0.8), word, sampleRate);
+
+            mixIn (in, breath (0.45), again + 3.2, sampleRate);
+
+            const auto cleaned = clean (in, settingsWith (1.0f), sensitivity);
+
+            // Before the cut the room is left alone, but for the few dB its
+            // own swells are held to at the top of Sensibilité; after it too.
+            const float roomsOwn = sensitivity > 0.75f ? 6.0f : 1.0f;
+            CHECK (highestReduction (cleaned, 1.0, 3.5) <= roomsOwn);
+            CHECK (highestReduction (cleaned, again, again + 0.5) <= roomsOwn);
+            CHECK (highestReduction (cleaned, again + 1.3, again + 2.0) <= roomsOwn);
+            CHECK (highestReduction (cleaned, again + 2.8, again + 3.15) <= roomsOwn);
+            CHECK (highestReduction (cleaned, again + 3.75, again + 6.0) <= roomsOwn);
+
+            // The breath goes down to the room, no lower.
+            CHECK (levelBetween (cleaned.out, again + 3.2, again + 3.65) == Approx (-60.0).margin (3.0));
+        }
 }
 
 TEST_CASE ("le niveau du chant redescend lentement, et seulement pendant le chant", "[breath]")

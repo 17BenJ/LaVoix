@@ -136,6 +136,7 @@ private:
     int runLength = 0, runLoud = 0;
     float runPeakDb = -300.0f;
     std::int64_t lastVoiced = 0; // the last step of the last word
+    std::int64_t lastNothing = -1; // the last step where nothing at all was recorded; before the first, nothing is known
     int sungSteps = 0;           // how long the singing in progress has lasted
     std::int64_t decidedUpTo = -1;
 
@@ -145,6 +146,8 @@ private:
     float roomDb = -300.0f;                    // the quietest of the last seconds without singing...
     std::array<float, roomBlocks> roomBlockMin {}; // ...kept as the quietest of each quarter of a second
     int roomBlock = 0, roomInBlock = 0, roomBlockLength = 125;
+    int roomTrustSteps = 1250;       // pauses heard for this long since nothing at all: what is heard is the room
+    int sinceNothing = 1250;
 
     // Applying
     float depth = 0.4f, depthStep = 1.0f;

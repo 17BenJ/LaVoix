@@ -19,6 +19,7 @@ constexpr double nearNoteSeconds = 0.010;    // nothing is turned down this clos
 constexpr double wordEndFadeSeconds = 0.040; // past the end of a word, the reduction comes in over this long
 
 constexpr float lowestDb = -300.0f;
+constexpr float nothingEnergy = 1.0e-14f; // under this (-140 dB), nothing was recorded: no microphone, no converter is that quiet
 constexpr float aboveRoomDb = 3.0f;  // closer to the room than this, it is the room
 constexpr float underVoiceDb = 6.0f; // closer to the singing than this, it is not a breath
 constexpr float almostVoiceDb = 6.0f; // ...and over this much below that, less and less of one
@@ -109,6 +110,8 @@ void BreathControl::prepare (double newSampleRate, int, int foresightSamples)
     touchFirstSteps = stepsIn (touchFirstSeconds);
     touchLastSteps = juce::jmin (touchFirstSteps, stepsIn (touchLastSeconds));
     roomBlockLength = stepsIn (roomBlockSeconds);
+    roomTrustSteps = (roomBlocks - 2) * roomBlockLength; // while the two last blocks from before still stand
+    sinceNothing = roomTrustSteps;
 
     // A step is decided `hindsightSteps` after it was heard, once what
     // follows it has been sorted for `lookSteps`; process() must find it
@@ -151,6 +154,7 @@ void BreathControl::reset() noexcept
     runLength = runLoud = 0;
     runPeakDb = lowestDb;
     lastVoiced = never;
+    lastNothing = -1;
     sungSteps = 0;
     decidedUpTo = -1;
 
@@ -210,6 +214,12 @@ void BreathControl::hear (float monoSample, const VoiceAnalyzer& analyzer) noexc
     energySum = sibilanceSum = 0.0;
     const std::int64_t newest = stepCount++;
 
+    if (step.energy < nothingEnergy)
+    {
+        lastNothing = newest;
+        sinceNothing = 0;
+    }
+
     if (newest >= voiceKnownSteps)
         sort (newest - voiceKnownSteps, analyzer);
 
@@ -260,19 +270,36 @@ void BreathControl::sort (std::int64_t index, const VoiceAnalyzer& analyzer) noe
         sungSteps = 0;
 
         // The room: the quietest moment of the last seconds without singing.
-        roomBlockMin[(size_t) roomBlock] = juce::jmin (roomBlockMin[(size_t) roomBlock], step.levelDb);
-
-        if (++roomInBlock >= roomBlockLength)
+        // Where nothing at all was recorded - before a clip, between two,
+        // where the take was cut - there is no room to hear, and no time
+        // goes by: those moments say nothing, nor the ones just before,
+        // whose level they pull down (the nothing after them has been heard
+        // by now). And what comes out of nothing may be a breath in a take
+        // that has no room at all, as much as a room coming back: it only
+        // counts once pauses have been heard for a while. Until then what
+        // was known of the room before stands; if nothing was, there is none.
+        if (index > lastNothing)
         {
-            roomBlock = (roomBlock + 1) % roomBlocks;
-            roomBlockMin[(size_t) roomBlock] = unknownDb;
-            roomInBlock = 0;
+            if (sinceNothing >= roomTrustSteps)
+                roomBlockMin[(size_t) roomBlock] = juce::jmin (roomBlockMin[(size_t) roomBlock], step.levelDb);
+            else
+                ++sinceNothing;
+
+            if (++roomInBlock >= roomBlockLength)
+            {
+                roomBlock = (roomBlock + 1) % roomBlocks;
+                roomBlockMin[(size_t) roomBlock] = unknownDb;
+                roomInBlock = 0;
+            }
+
+            roomDb = unknownDb;
+
+            for (const float quietest : roomBlockMin)
+                roomDb = juce::jmin (roomDb, quietest);
+
+            if (roomDb > 0.5f * unknownDb)
+                roomDb = lowestDb;
         }
-
-        roomDb = unknownDb;
-
-        for (const float quietest : roomBlockMin)
-            roomDb = juce::jmin (roomDb, quietest);
     }
 
     step.voiceDb = voiceDb;
