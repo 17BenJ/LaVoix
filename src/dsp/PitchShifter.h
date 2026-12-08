@@ -71,6 +71,12 @@ public:
         starts where the voice itself is. */
     void setExtraVoice (int index, const ExtraVoice& voice) noexcept;
 
+    /** What that extra voice is set to; a silent one for an index there is none of. */
+    ExtraVoice getExtraVoice (int index) const noexcept
+    {
+        return index >= 0 && index < maxExtraVoices ? extraVoices[(size_t) index] : ExtraVoice();
+    }
+
     /** Once per input sample, right after analyzer.push().
         input: the sample of input time (now - inputDelaySamples);
         shifted and dry: the samples of input time (now - latencySamples);
