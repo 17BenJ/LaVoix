@@ -746,6 +746,31 @@ TEST_CASE ("une note douce après un souffle n'est pas touchée", "[breath]")
         }
 }
 
+TEST_CASE ("dans une prise enregistrée très bas, une note douce reste une note", "[breath]")
+{
+    // The scene of the soft note, recorded lower and lower: the loud note
+    // ends up where a breath usually is, the soft one 15 dB under it.
+    auto scene = silence (3.2);
+    mixIn (scene, vowel (0.8), 0.2, sampleRate);
+    mixIn (scene, breath (0.4), 1.5, sampleRate);
+    auto soft = vowel (0.8);
+    soft.applyGain (juce::Decibels::decibelsToGain (-15.0f));
+    mixIn (scene, soft, 2.05, sampleRate);
+
+    for (const float lower : { 30.0f, 40.0f, 50.0f })
+        for (const float sensitivity : { 0.5f, 1.0f })
+        {
+            INFO ("prise " << lower << " dB plus bas, Sensibilité " << sensitivity);
+            juce::AudioBuffer<float> in;
+            in.makeCopyOf (scene);
+            in.applyGain (juce::Decibels::decibelsToGain (-lower));
+
+            const auto cleaned = clean (in, settingsWith (1.0f), sensitivity);
+            CHECK (sameBetween (in, cleaned.out, 2.05, 2.85));
+            CHECK (lossDb (in, cleaned.out, 1.5, 1.85) >= 30.0);
+        }
+}
+
 TEST_CASE ("après un silence numérique, le bruit de la salle est appris en quelques secondes", "[breath]")
 {
     // Nothing at all at first, as before a clip starts; then the room, from 1.5 s on.

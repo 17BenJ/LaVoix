@@ -15,6 +15,7 @@ struct VoiceFrame
     float clarity = 0.0f;     // 0 to 1: how clearly the sound repeats
     float levelDb = -120.0f;
     bool voiced = false;      // a held note, as opposed to a consonant, a breath or silence
+    bool pitched = false;     // the same, however low the take was recorded: for who compares levels by itself
 };
 
 /** Listens to the voice once, for everyone.
@@ -34,6 +35,7 @@ class VoiceAnalyzer
 public:
     static constexpr float voicedClarity = 0.6f;
     static constexpr float voicedLevelDb = -60.0f;
+    static constexpr float pitchedLevelDb = -100.0f; // under this, a pitch cannot be told from the arithmetic's own noise
 
     /** How far back a VoiceView can go, in frames (half a second). */
     static constexpr int maxViewFrames = 192;

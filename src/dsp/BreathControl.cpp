@@ -243,9 +243,11 @@ void BreathControl::sort (std::int64_t index, const VoiceAnalyzer& analyzer) noe
     sibilance /= (float) (2 * levelEitherSide + 1);
     step.levelDb = toDb (energy);
 
-    // A hum or a rumble under the take can pass for singing in the analysis:
-    // it only counts when something stands out of the room where breaths are.
-    step.voiced = analyzer.getFrameAt (index * stepLength + stepLength / 2).voiced
+    // Sung: what has a pitch, however low the take was recorded - a soft
+    // note in a quiet take is no breath. A hum or a rumble under the take
+    // has a pitch too: it only counts when something stands out of the room
+    // where breaths are.
+    step.voiced = analyzer.getFrameAt (index * stepLength + stepLength / 2).pitched
                && step.levelDb > roomDb + aboveRoomDb;
 
     if (step.voiced)

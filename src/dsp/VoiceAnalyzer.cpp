@@ -171,10 +171,11 @@ void VoiceAnalyzer::analyseFrame() noexcept
     frame.frequencyHz = found.frequencyHz;
     frame.clarity = found.clarity;
     frame.levelDb = energy > 0.0 ? juce::jmax (-120.0f, (float) (10.0 * std::log10 (energy / windowSize))) : -120.0f;
-    frame.voiced = found.clarity >= voicedClarity
-                && frame.levelDb >= voicedLevelDb
-                && found.frequencyHz >= (float) timing::minPitchHz
-                && found.frequencyHz <= (float) timing::maxPitchHz;
+    frame.pitched = found.clarity >= voicedClarity
+                 && frame.levelDb >= pitchedLevelDb
+                 && found.frequencyHz >= (float) timing::minPitchHz
+                 && found.frequencyHz <= (float) timing::maxPitchHz;
+    frame.voiced = frame.pitched && frame.levelDb >= voicedLevelDb;
 
     frames[(size_t) (frameCount & (frameMemory - 1))] = frame;
     ++frameCount;
