@@ -17,7 +17,6 @@ const juce::Identifier breathOnProperty { "breathOn" };
 const juce::Identifier mouthOnProperty { "mouthOn" };
 const juce::Identifier breathSensitivityProperty { "breathSens" };
 const juce::Identifier selectedCleanerProperty { "selectedCleaner" };
-const juce::Identifier parameterType { "PARAM" };
 const juce::Identifier parameterIdProperty { "id" };
 const juce::Identifier parameterValueProperty { "value" };
 
@@ -450,20 +449,7 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
     }
 
     // A setting the project does not have (it was saved before the setting
-    // existed) goes to its default too, not to wherever it stood.
-    for (const char* id : ParamIDs::all)
-    {
-        auto* parameter = state.getParameter (id);
-
-        if (parameter == nullptr || tree.getChildWithProperty (parameterIdProperty, id).isValid())
-            continue;
-
-        juce::ValueTree missing (parameterType);
-        missing.setProperty (parameterIdProperty, id, nullptr);
-        missing.setProperty (parameterValueProperty, parameter->convertFrom0to1 (parameter->getDefaultValue()), nullptr);
-        tree.appendChild (missing, nullptr);
-    }
-
+    // existed) goes to its default as well: replaceState() sees to that.
     state.replaceState (tree);
 
     // A lock that comes with the project keeps the scale saved with it, and
