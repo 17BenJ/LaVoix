@@ -206,11 +206,7 @@ CleaningPanel::CleaningPanel (LaVoixProcessor& ownerToUse)
     for (int line = 0; line < numLines; ++line)
     {
         auto* row = rows.add (new Row (owner, (Cleaner) line));
-        row->onSelect = [this, line]
-        {
-            owner.setSelectedCleaner (line);
-            refresh();
-        };
+        row->onSelect = [this, line] { owner.setSelectedCleaner (line); };
         addAndMakeVisible (row);
     }
 
@@ -221,8 +217,6 @@ CleaningPanel::CleaningPanel (LaVoixProcessor& ownerToUse)
     {
         if (owner.isCleanerListening (Cleaner::deEsser))
             owner.setCleanerListening (Cleaner::deEsser, true);
-
-        refresh();
     };
 
     settings[(size_t) Cleaner::deEsser] = { &deEsserAmount, &deEsserSoftness, &deEsserListen };

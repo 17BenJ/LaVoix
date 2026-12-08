@@ -2094,6 +2094,61 @@ TEST_CASE ("une ligne en Écoute se voit, même quand une autre ligne est choisi
     CHECK (pixelsOf (row, theme::warning) == 0);
 }
 
+TEST_CASE ("le nom d'une ligne éteinte du nettoyage est écrit plus terne", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& row = require<juce::Component> (*editor, "cleaner-2");
+    const auto name = row.getLocalBounds().withWidth (row.getWidth() / 2);
+
+    REQUIRE (processor.isCleanerOn (Cleaner::breaths));
+    CHECK (pixelsOf (row, theme::text, name) > 10);
+
+    processor.setCleanerOn (Cleaner::breaths, false);
+    pump();
+    CHECK (pixelsOf (row, theme::text, name) == 0);
+    CHECK (pixelsOf (row, theme::textDim, name) > 10);
+
+    processor.setCleanerOn (Cleaner::breaths, true);
+    pump();
+    CHECK (pixelsOf (row, theme::text, name) > 10);
+}
+
+TEST_CASE ("relâcher la souris hors d'une ligne du nettoyage ne la choisit pas", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& row = require<juce::Component> (*editor, "cleaner-2");
+    REQUIRE (processor.getSelectedCleaner() == 0);
+
+    // Pressed on the line, dragged away, released next to it: a change of mind.
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const juce::Point<float> inside { 12.0f, row.getHeight() * 0.5f }, outside { 12.0f, row.getHeight() + 30.0f };
+
+    const auto event = [&] (juce::Point<float> position, juce::ModifierKeys modifiers)
+    {
+        return juce::MouseEvent (source, position, modifiers,
+                                 juce::MouseInputSource::defaultPressure,
+                                 juce::MouseInputSource::defaultOrientation,
+                                 juce::MouseInputSource::defaultRotation,
+                                 juce::MouseInputSource::defaultTiltX,
+                                 juce::MouseInputSource::defaultTiltY,
+                                 &row, &row, now, inside, now, 1, true);
+    };
+
+    row.mouseDown (event (inside, juce::ModifierKeys::leftButtonModifier));
+    row.mouseUp (event (outside, juce::ModifierKeys()));
+    pump();
+    CHECK (processor.getSelectedCleaner() == 0);
+
+    // Released on the line, it is chosen.
+    row.mouseDown (event (inside, juce::ModifierKeys::leftButtonModifier));
+    row.mouseUp (event (inside, juce::ModifierKeys()));
+    pump();
+    CHECK (processor.getSelectedCleaner() == 2);
+}
+
 TEST_CASE ("les témoins du nettoyage suivent ce que les modules retirent", "[editor]")
 {
     Live live;
