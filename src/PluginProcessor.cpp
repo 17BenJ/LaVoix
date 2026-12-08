@@ -178,15 +178,19 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
                                            (scales::Type) juce::roundToInt (voice.tuneScale->load()),
                                            (scales::Mask) getCustomNotes());
 
+    // The Écoute of the cleaners is for the ear, while one works: in what
+    // the host renders (an export, a freeze), one left on is not heard.
+    const bool forTheEar = ! isNonRealtime();
+
     settings.popOn = ! bypassed && cleanerOn[(size_t) Cleaner::antiPop].load();
-    settings.popListen = cleanerListening[(size_t) Cleaner::antiPop].load();
+    settings.popListen = forTheEar && cleanerListening[(size_t) Cleaner::antiPop].load();
     settings.popAmount = 0.01f * voice.popAmount->load();
     settings.breathOn = ! bypassed && cleanerOn[(size_t) Cleaner::breaths].load();
-    settings.breathListen = cleanerListening[(size_t) Cleaner::breaths].load();
+    settings.breathListen = forTheEar && cleanerListening[(size_t) Cleaner::breaths].load();
     settings.breathAmount = 0.01f * voice.breathAmount->load();
     settings.breathSensitivity = 0.01f * breathSensitivity.load();
     settings.mouthOn = ! bypassed && cleanerOn[(size_t) Cleaner::mouth].load();
-    settings.mouthListen = cleanerListening[(size_t) Cleaner::mouth].load();
+    settings.mouthListen = forTheEar && cleanerListening[(size_t) Cleaner::mouth].load();
     settings.mouthSensitivity = 0.01f * voice.mouthSensitivity->load();
 
     signalPath.process (buffer.getArrayOfWritePointers(), numChannels, numSamples, settings);

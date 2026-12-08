@@ -746,6 +746,29 @@ TEST_CASE ("Écoute de chaque module de nettoyage : on n'entend que ce qu'il ret
     }
 }
 
+TEST_CASE ("à l'export, une Écoute du nettoyage restée allumée ne s'entend pas", "[cleaning]")
+{
+    const auto take = makeTake();
+
+    for (const auto cleaner : newCleaners)
+    {
+        INFO ("module " << (int) cleaner);
+        Host normal (true), forgotten (true);
+
+        for (auto* host : { &normal, &forgotten })
+        {
+            host->voiceOff();
+            host->processor.setNonRealtime (true); // the host renders: an export, a freeze
+        }
+
+        forgotten.processor.setCleanerListening (cleaner, true);
+
+        const auto wanted = normal.play (take.sound);
+        const auto exported = forgotten.play (take.sound);
+        CHECK (differences (exported, wanted, 0, wanted.getNumSamples()) == 0);
+    }
+}
+
 TEST_CASE ("reset au milieu d'un souffle : la suite sort comme d'un plugin neuf", "[cleaning]")
 {
     const auto take = makeTake();
