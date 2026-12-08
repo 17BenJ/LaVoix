@@ -980,7 +980,7 @@ TEST_CASE ("allumer, éteindre, Écoute, Quantité en plein souffle : chaque cha
     mixIn (in, vowel (0.8), 0.2, sampleRate);
     mixIn (in, steadyBreath (0.6, 20.0), 1.4, sampleRate);
     const int foresight = foresightFor (sampleRate);
-    constexpr double changeAt = 1.7;
+    static constexpr double changeAt = 1.7; // static: read inside the lambdas below without a capture
 
     const auto changed = [&] (const BreathControl::Settings& before, const BreathControl::Settings& after)
     {
