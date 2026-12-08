@@ -22,6 +22,7 @@ struct Spec
     juce::StringArray choices;         // for Kind::choice
     const char* offText = nullptr;     // for Kind::toggle, optional custom wording
     const char* onText = nullptr;
+    int versionHint = 1;               // 1: published at stage 2. A parameter added later takes a higher one.
 };
 
 Spec toggle (const char* id, const char* hostName, const char* label, bool on,
@@ -104,6 +105,12 @@ Spec choice (const char* id, const char* hostName, const char* label,
     spec.kind = Kind::choice;
     spec.defaultValue = (float) defaultIndex;
     spec.choices = std::move (choices);
+    return spec;
+}
+
+Spec addedLater (Spec spec, int versionHint)
+{
+    spec.versionHint = versionHint;
     return spec;
 }
 
@@ -190,9 +197,12 @@ const std::vector<Spec>& specs()
         percent (rvbShimmer, "Reverb Shimmer", "Shimmer", 0.0f),
         percent (rvbMix, "Reverb Mix", "Mix", 25.0f),
 
-        percent (popAmount, "Anti-pop Quantité", "Quantité", 50.0f),
-        percent (breathAmount, "Respirations Quantité", "Quantité", 40.0f),
-        percent (mouthSens, "Bouche Sensibilité", "Sensibilité", 50.0f),
+        // Added at stage 3. An Audio Unit lists its parameters by version
+        // hint first: with a higher one these come after the 60 already in
+        // projects and automation lanes, instead of among them.
+        addedLater (percent (popAmount, "Anti-pop Quantité", "Quantité", 50.0f), 2),
+        addedLater (percent (breathAmount, "Respirations Quantité", "Quantité", 40.0f), 2),
+        addedLater (percent (mouthSens, "Bouche Sensibilité", "Sensibilité", 50.0f), 2),
     };
 
     return table;
@@ -237,7 +247,7 @@ juce::String formatNumber (float value, Unit unit)
 
 std::unique_ptr<juce::RangedAudioParameter> makeParameter (const Spec& spec)
 {
-    const juce::ParameterID id { spec.id, 1 };
+    const juce::ParameterID id { spec.id, spec.versionHint };
     const auto name = utf8 (spec.hostName);
 
     switch (spec.kind)

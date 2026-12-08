@@ -154,6 +154,39 @@ TEST_CASE ("identifiants uniques et tous présents", "[params]")
     }
 }
 
+TEST_CASE ("les trois réglages ajoutés à l'étape 3 viennent après les 60 premiers pour tous les hôtes", "[params]")
+{
+    // An Audio Unit lists its parameters by version hint first, then by a
+    // hash of their identifiers: a parameter added later needs a higher hint
+    // than every earlier one, or it lands among them and the automation
+    // saved by an earlier version points at other parameters.
+    LaVoixProcessor processor;
+    const std::set<juce::String> added { ParamIDs::popAmount, ParamIDs::breathAmount, ParamIDs::mouthSens };
+    int highestBefore = 0, lowestAdded = 1000, found = 0;
+
+    for (auto* parameter : processor.getParameters())
+    {
+        auto* withID = dynamic_cast<juce::AudioProcessorParameterWithID*> (parameter);
+        REQUIRE (withID != nullptr);
+        INFO ("paramètre " << withID->paramID);
+
+        if (added.count (withID->paramID) > 0)
+        {
+            lowestAdded = juce::jmin (lowestAdded, parameter->getVersionHint());
+            ++found;
+        }
+        else
+        {
+            // What stage 2 published stays what it was.
+            CHECK (parameter->getVersionHint() == 1);
+            highestBefore = juce::jmax (highestBefore, parameter->getVersionHint());
+        }
+    }
+
+    CHECK (found == 3);
+    CHECK (lowestAdded > highestBefore);
+}
+
 TEST_CASE ("l'ordre des paramètres suit ParamIDs::all", "[params]")
 {
     LaVoixProcessor processor;
