@@ -4,7 +4,9 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 
 namespace
@@ -68,7 +70,8 @@ void PitchShifter::prepare (double sampleRate, int numChannels, int inputDelaySa
     // longer than it was cut, for a darker timbre, ends that much further
     // after its spot, and the spot itself is within one cycle of the sound
     // heard last.
-    const double ahead = latency + (1.0 + 1.0 / minFormantRatio) * maxSpacing;
+    // An extra voice is written later still, by its delay.
+    const double ahead = latency + (1.0 + 1.0 / minFormantRatio) * maxSpacing + maxExtraDelaySeconds * rate;
     const int ringSize = juce::nextPowerOfTwo ((int) std::ceil (ahead) + 4 * kernelTaps);
     ringMask = ringSize - 1;
 
@@ -77,6 +80,14 @@ void PitchShifter::prepare (double sampleRate, int numChannels, int inputDelaySa
 
     for (auto& ring : outputRing)
         ring.assign ((size_t) ringSize, 0.0f);
+
+    for (auto& ring : extraRing)
+        ring.assign ((size_t) ringSize, 0.0f);
+
+    monoRing.assign ((size_t) ringSize, 0.0f);
+
+    for (int i = 0; i < maxExtraVoices; ++i)
+        setExtraVoice (i, extraVoices[(size_t) i]);
 
     scratch.assign ((size_t) (2.5 * maxSpacing + 0.004 * rate) + 64, 0.0f);
     correlation.assign ((size_t) (0.5 * maxSpacing) + 64, 0.0);
@@ -116,6 +127,11 @@ void PitchShifter::reset() noexcept
     for (auto& ring : outputRing)
         std::fill (ring.begin(), ring.end(), 0.0f);
 
+    for (auto& ring : extraRing)
+        std::fill (ring.begin(), ring.end(), 0.0f);
+
+    std::fill (monoRing.begin(), monoRing.end(), 0.0f);
+
     now = -1;
 
     // Silence before the first sample: one cycle of it, ending at time 0.
@@ -125,8 +141,8 @@ void PitchShifter::reset() noexcept
     newestMark = 1;
     pending = {};
 
-    currentMark = 1;
-    synthesis = 0.0;
+    lead = {};
+    extraSingers.fill ({});
 }
 
 void PitchShifter::setFormantRatio (float ratio) noexcept
@@ -134,7 +150,44 @@ void PitchShifter::setFormantRatio (float ratio) noexcept
     formant = std::isfinite (ratio) ? (double) juce::jlimit (minFormantRatio, maxFormantRatio, ratio) : 1.0;
 }
 
-void PitchShifter::process (const VoiceView& voice, const float* input, float* shifted, float* dry,
+void PitchShifter::setExtraVoice (int index, const ExtraVoice& voice) noexcept
+{
+    if (index < 0 || index >= maxExtraVoices)
+        return;
+
+    const auto i = (size_t) index;
+    auto& kept = extraVoices[i];
+    kept.left = std::isfinite (voice.left) ? voice.left : 0.0f;
+    kept.right = std::isfinite (voice.right) ? voice.right : 0.0f;
+    kept.delaySeconds = std::isfinite (voice.delaySeconds)
+                            ? juce::jlimit (0.0f, (float) maxExtraDelaySeconds, voice.delaySeconds)
+                            : 0.0f;
+    kept.notesOnly = voice.notesOnly;
+
+    extraLater[i] = (std::int64_t) std::llround ((double) kept.delaySeconds * rate);
+
+    const bool sings = ! (juce::exactlyEqual (kept.left, 0.0f) && juce::exactlyEqual (kept.right, 0.0f));
+
+    // A voice that comes in starts where the voice itself is: its first
+    // grain fades in like any other.
+    if (sings && ! extraSinging[i])
+        extraSingers[i] = lead;
+
+    extraSinging[i] = sings;
+}
+
+std::int64_t PitchShifter::oldestMarkInUse() const noexcept
+{
+    std::int64_t oldest = lead.currentMark;
+
+    for (size_t i = 0; i < (size_t) maxExtraVoices; ++i)
+        if (extraSinging[i])
+            oldest = juce::jmin (oldest, extraSingers[i].currentMark);
+
+    return oldest;
+}
+
+void PitchShifter::process (const VoiceView& voice, const float* input, float* shifted, float* dry, float* extra,
                             int numChannels) noexcept
 {
     ++now;
@@ -144,13 +197,22 @@ void PitchShifter::process (const VoiceView& voice, const float* input, float* s
     for (int ch = 0; ch < channels; ++ch)
         inputRing[(size_t) ch][writeIndex] = ch < numChannels ? input[ch] : 0.0f;
 
+    // What the extra voices sing: with one channel, that channel itself.
+    if (channels == 2)
+        monoRing[writeIndex] = 0.5f * (inputRing[0][writeIndex] + inputRing[1][writeIndex]);
+
     // Find cycles and lay grains down for as long as what has been heard allows.
     for (;;)
     {
         bool worked = findNextMark (voice);
 
-        while (placeNextGrain())
+        while (placeNextGrain (lead, -1))
             worked = true;
+
+        for (int i = 0; i < maxExtraVoices; ++i)
+            if (extraSinging[(size_t) i])
+                while (placeNextGrain (extraSingers[(size_t) i], i))
+                    worked = true;
 
         if (! worked)
             break;
@@ -167,12 +229,20 @@ void PitchShifter::process (const VoiceView& voice, const float* input, float* s
 
     for (int ch = 0; ch < channels; ++ch)
         outputRing[(size_t) ch][readIndex] = 0.0f;
+
+    for (size_t side = 0; side < 2; ++side)
+    {
+        if (extra != nullptr)
+            extra[side] = extraRing[side][readIndex];
+
+        extraRing[side][readIndex] = 0.0f;
+    }
 }
 
 //==============================================================================
 bool PitchShifter::findNextMark (const VoiceView& voice) noexcept
 {
-    if (newestMark - currentMark >= numMarks - 4)
+    if (newestMark - oldestMarkInUse() >= numMarks - 4)
         return false; // not reached: grains are laid down as soon as their marks are known
 
     const double from = mark (newestMark).position;
@@ -203,6 +273,8 @@ bool PitchShifter::findNextMark (const VoiceView& voice) noexcept
 
     const float note = voiced ? (float) (69.0 + 12.0 * std::log2 (rate / (cycleSamples * 440.0))) : 0.0f;
     double ratio = 1.0;
+    float extraRatios[maxExtraVoices];
+    std::fill (std::begin (extraRatios), std::end (extraRatios), 1.0f);
 
     if (listener != nullptr)
     {
@@ -210,10 +282,21 @@ bool PitchShifter::findNextMark (const VoiceView& voice) noexcept
 
         if (voiced && std::isfinite (answer))
             ratio = juce::jlimit (minRatio, maxRatio, (double) answer);
+
+        float asked[maxExtraVoices];
+        std::fill (std::begin (asked), std::end (asked), (float) ratio);
+        listener->extraRatiosFor (voiced, note, (float) ratio, asked);
+
+        // Outside notes every voice stays where the sound is.
+        if (voiced)
+            for (int i = 0; i < maxExtraVoices; ++i)
+                extraRatios[i] = std::isfinite (asked[i]) ? juce::jlimit (minExtraRatio, maxExtraRatio, asked[i])
+                                                          : (float) ratio;
     }
 
     mark (newestMark).voiced = voiced;
     mark (newestMark).ratio = ratio;
+    std::copy (std::begin (extraRatios), std::end (extraRatios), std::begin (mark (newestMark).extraRatio));
 
     ++newestMark;
     mark (newestMark) = {};
@@ -437,21 +520,23 @@ bool PitchShifter::followCycle (const VoiceView& voice, double from, double& cyc
 }
 
 //==============================================================================
-/** A grain as it was cut: from one mark before to one mark after its own. */
-void PitchShifter::placePlainGrain (double position, double left, double right) noexcept
+/** A grain as it was cut, from one mark before to one mark after its own,
+    laid down around `spot` and written `later` samples after that. */
+void PitchShifter::placePlainGrain (double spot, std::int64_t later, double position, double left, double right,
+                                    const Route* routes, int numRoutes) noexcept
 {
-    auto first = (std::int64_t) std::ceil (synthesis - left);
-    const auto last = (std::int64_t) std::floor (synthesis + right);
+    auto first = (std::int64_t) std::ceil (spot - left);
+    const auto last = (std::int64_t) std::floor (spot + right);
     const std::int64_t leaving = now - latency; // the sample about to go out
 
-    if (first < leaving)
+    if (first + later < leaving)
     {
-        first = leaving;
+        first = leaving - later;
         lateGrains = juce::jmin (lateGrains, std::numeric_limits<int>::max() - 1) + 1;
     }
 
-    // Reading the sound `shift` samples away from where it is written.
-    const double shift = position - synthesis;
+    // Reading the sound `shift` samples away from where it is laid down.
+    const double shift = position - spot;
     double whole = std::floor (shift);
     int phase = (int) std::lround ((shift - whole) * kernelPhases);
 
@@ -467,28 +552,36 @@ void PitchShifter::placePlainGrain (double position, double left, double right) 
 
     for (std::int64_t index = first; index <= last; ++index)
     {
-        const double x = (double) index - synthesis;
+        const double x = (double) index - spot;
         const double fade = std::cos (quarterTurn * (x < 0.0 ? x / left : x / right));
         const auto weight = (float) (fade * fade);
-        const auto target = (size_t) (index & ringMask);
+        const auto target = (size_t) ((index + later) & ringMask);
         const std::int64_t source = index + offset;
+        const float* read = nullptr;
+        float value = 0.0f;
 
-        for (int ch = 0; ch < channels; ++ch)
+        for (int r = 0; r < numRoutes; ++r)
         {
-            const auto& in = inputRing[(size_t) ch];
-            float value = 0.0f;
+            const Route& route = routes[r];
 
-            if (phase == 0)
+            // Two routes from the same sound read it once.
+            if (route.from != read)
             {
-                value = in[(size_t) (source & ringMask)];
-            }
-            else
-            {
-                for (int j = 0; j < kernelTaps; ++j)
-                    value += taps[j] * in[(size_t) ((source + j - (kernelTaps / 2 - 1)) & ringMask)];
+                read = route.from;
+                value = 0.0f;
+
+                if (phase == 0)
+                {
+                    value = read[(size_t) (source & ringMask)];
+                }
+                else
+                {
+                    for (int j = 0; j < kernelTaps; ++j)
+                        value += taps[j] * read[(size_t) ((source + j - (kernelTaps / 2 - 1)) & ringMask)];
+                }
             }
 
-            outputRing[(size_t) ch][target] += weight * value;
+            route.to[target] += (weight * route.gain) * value;
         }
     }
 }
@@ -496,15 +589,16 @@ void PitchShifter::placePlainGrain (double position, double left, double right) 
 /** The same grain laid down `stretch` times shorter, and as much louder as
     keeps its power: the sample `x` after the spot is the sound `x * stretch`
     after the mark. */
-void PitchShifter::placeStretchedGrain (double position, double left, double right, double stretch) noexcept
+void PitchShifter::placeStretchedGrain (double spot, std::int64_t later, double position, double left, double right,
+                                        double stretch, const Route* routes, int numRoutes) noexcept
 {
-    auto first = (std::int64_t) std::ceil (synthesis - left / stretch);
-    const auto last = (std::int64_t) std::floor (synthesis + right / stretch);
+    auto first = (std::int64_t) std::ceil (spot - left / stretch);
+    const auto last = (std::int64_t) std::floor (spot + right / stretch);
     const std::int64_t leaving = now - latency;
 
-    if (first < leaving)
+    if (first + later < leaving)
     {
-        first = leaving;
+        first = leaving - later;
         lateGrains = juce::jmin (lateGrains, std::numeric_limits<int>::max() - 1) + 1;
     }
 
@@ -514,7 +608,7 @@ void PitchShifter::placeStretchedGrain (double position, double left, double rig
 
     for (std::int64_t index = first; index <= last; ++index)
     {
-        const double x = ((double) index - synthesis) * stretch;
+        const double x = ((double) index - spot) * stretch;
         const double fade = std::cos (quarterTurn * (x < 0.0 ? x / left : x / right));
         const auto weight = (float) (gain * fade * fade);
 
@@ -525,43 +619,55 @@ void PitchShifter::placeStretchedGrain (double position, double left, double rig
         const double fraction = (place - whole) * kernelPhases;
         const int phase = juce::jlimit (0, kernelPhases - 1, (int) fraction);
         const auto mix = (float) juce::jlimit (0.0, 1.0, fraction - phase);
-        const float* near = kernel.data() + (size_t) (phase * kernelTaps);
+        const float* row = kernel.data() + (size_t) (phase * kernelTaps);
         float taps[kernelTaps];
 
         if (phase + 1 < kernelPhases)
         {
-            const float* far = near + kernelTaps;
+            const float* nextRow = row + kernelTaps;
 
             for (int j = 0; j < kernelTaps; ++j)
-                taps[j] = near[j] + mix * (far[j] - near[j]);
+                taps[j] = row[j] + mix * (nextRow[j] - row[j]);
         }
         else
         {
             // The row after the last is the exact copy of the next sample.
             for (int j = 0; j < kernelTaps; ++j)
-                taps[j] = (1.0f - mix) * near[j];
+                taps[j] = (1.0f - mix) * row[j];
 
             taps[centreTap + 1] += mix;
         }
 
-        const auto target = (size_t) (index & ringMask);
+        const auto target = (size_t) ((index + later) & ringMask);
         const auto source = (std::int64_t) whole - centreTap;
+        const float* read = nullptr;
+        float value = 0.0f;
 
-        for (int ch = 0; ch < channels; ++ch)
+        for (int r = 0; r < numRoutes; ++r)
         {
-            const auto& in = inputRing[(size_t) ch];
-            float value = 0.0f;
+            const Route& route = routes[r];
 
-            for (int j = 0; j < kernelTaps; ++j)
-                value += taps[j] * in[(size_t) ((source + j) & ringMask)];
+            if (route.from != read)
+            {
+                read = route.from;
+                value = 0.0f;
 
-            outputRing[(size_t) ch][target] += weight * value;
+                for (int j = 0; j < kernelTaps; ++j)
+                    value += taps[j] * read[(size_t) ((source + j) & ringMask)];
+            }
+
+            route.to[target] += (weight * route.gain) * value;
         }
     }
 }
 
-bool PitchShifter::placeNextGrain() noexcept
+/** Lays down the next grain of one voice: the voice itself (`extraIndex`
+    below 0) or one of the extra voices. */
+bool PitchShifter::placeNextGrain (Singer& singer, int extraIndex) noexcept
 {
+    auto& currentMark = singer.currentMark;
+    auto& synthesis = singer.synthesis;
+
     // The grain to lay down is the one of the last mark at or before the
     // spot. A mark that was moved onto its pulse takes the spot with it:
     // counted from the marks, the pulses are not where they were, and the
@@ -608,17 +714,50 @@ bool PitchShifter::placeNextGrain() noexcept
             stretch = room > left ? left / room : 1.0;
     }
 
-    if (juce::exactlyEqual (stretch, 1.0))
-        placePlainGrain (centre.position, left, right);
+    // The voice itself: each channel where it was. An extra voice: the two
+    // channels mixed, to the left and to the right, later.
+    Route routes[2];
+    int numRoutes = 0;
+    std::int64_t later = 0;
+    double ratio = centre.ratio;
+
+    if (extraIndex < 0)
+    {
+        for (int ch = 0; ch < channels; ++ch)
+            routes[numRoutes++] = { inputRing[(size_t) ch].data(), outputRing[(size_t) ch].data(), 1.0f };
+    }
     else
-        placeStretchedGrain (centre.position, left, right, stretch);
+    {
+        const auto& voice = extraVoices[(size_t) extraIndex];
+        ratio = (double) centre.extraRatio[extraIndex];
+        later = extraLater[(size_t) extraIndex];
+
+        if (centre.voiced || ! voice.notesOnly)
+        {
+            const float* sound = channels == 1 ? inputRing[0].data() : monoRing.data();
+
+            if (! juce::exactlyEqual (voice.left, 0.0f))
+                routes[numRoutes++] = { sound, extraRing[0].data(), voice.left };
+
+            if (! juce::exactlyEqual (voice.right, 0.0f))
+                routes[numRoutes++] = { sound, extraRing[1].data(), voice.right };
+        }
+    }
+
+    if (numRoutes > 0)
+    {
+        if (juce::exactlyEqual (stretch, 1.0))
+            placePlainGrain (synthesis, later, centre.position, left, right, routes, numRoutes);
+        else
+            placeStretchedGrain (synthesis, later, centre.position, left, right, stretch, routes, numRoutes);
+    }
 
     // The next grain goes one cycle further, shortened or stretched by the
     // ratio asked: one cycle of the voice, which is the way to the next mark
     // less what that mark was moved by. At a ratio of 1 every grain lands
     // exactly on its own mark.
     const double cycle = right - mark (currentMark + 1).moved;
-    double next = synthesis + cycle / centre.ratio;
+    double next = synthesis + cycle / ratio;
 
     if (! centre.voiced)
     {

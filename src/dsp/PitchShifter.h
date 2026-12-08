@@ -24,6 +24,17 @@ class PitchShifter
 public:
     static constexpr int maxChannels = 2;
     static constexpr float minFormantRatio = 0.5f, maxFormantRatio = 2.0f;
+    static constexpr int maxExtraVoices = 5;
+    static constexpr double maxExtraDelaySeconds = 0.030;
+    static constexpr float minExtraRatio = 0.45f, maxExtraRatio = 2.25f;
+
+    /** One more voice made of the same grains. */
+    struct ExtraVoice
+    {
+        float left = 0.0f, right = 0.0f; // its gain on each side; both 0: silent, and free
+        float delaySeconds = 0.0f;       // how much later than the voice itself it comes out
+        bool notesOnly = true;           // false: consonants, breaths and all
+    };
 
     /** Told about every cycle of the voice, in order; answers with the pitch
         ratio to apply to it (1 = unchanged, 2 = an octave up). */
@@ -35,6 +46,11 @@ public:
         /** `voiced`: the cycle belongs to a sung note, at `midiNote`;
             otherwise the answer is ignored. `seconds`: how long it lasts. */
         virtual float cycleFound (bool voiced, float midiNote, float seconds) noexcept = 0;
+
+        /** Right after cycleFound(), for the same cycle: the pitch ratio of
+            each extra voice. `ratios` holds maxExtraVoices of them, each
+            already set to `leadRatio`, the one kept for the voice itself. */
+        virtual void extraRatiosFor (bool /*voiced*/, float /*midiNote*/, float /*leadRatio*/, float* /*ratios*/) noexcept {}
     };
 
     /** `inputDelaySamples`: how late the sound reaches process() compared
@@ -49,11 +65,24 @@ public:
         Taken by each grain as it is laid down. Only sung notes change. */
     void setFormantRatio (float ratio) noexcept;
 
+    /** Sets one of the extra voices: the same cycles as the voice itself, at
+        the ratios the listener gives it, made of the two channels mixed.
+        Taken by each grain as it is laid down; a voice that was silent
+        starts where the voice itself is. */
+    void setExtraVoice (int index, const ExtraVoice& voice) noexcept;
+
     /** Once per input sample, right after analyzer.push().
         input: the sample of input time (now - inputDelaySamples);
-        shifted and dry: the samples of input time (now - latencySamples). */
-    void process (const VoiceView& voice, const float* input, float* shifted, float* dry,
+        shifted and dry: the samples of input time (now - latencySamples);
+        extra: the extra voices at that same time, left then right (nullptr:
+        not wanted). */
+    void process (const VoiceView& voice, const float* input, float* shifted, float* dry, float* extra,
                   int numChannels) noexcept;
+
+    void process (const VoiceView& voice, const float* input, float* shifted, float* dry, int numChannels) noexcept
+    {
+        process (voice, input, shifted, dry, nullptr, numChannels);
+    }
 
     /** Grains that could not be laid down in time since prepare(). The
         latency is chosen so that this never happens: it must stay at 0. */
@@ -67,6 +96,22 @@ private:
         double moved = 0.0;    // how far it was moved, to sit on the pulse, from one cycle after the mark before
         double ratio = 1.0;    // asked for the cycle that starts here
         bool voiced = false;   // that cycle belongs to a note
+        float extraRatio[maxExtraVoices] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }; // asked for each extra voice
+    };
+
+    /** Where one voice is in laying its grains down. */
+    struct Singer
+    {
+        std::int64_t currentMark = 1; // the last mark at or before `synthesis`
+        double synthesis = 0.0;       // where the next grain goes
+    };
+
+    /** One way a grain takes: read in a ring of sound, added to a ring of output. */
+    struct Route
+    {
+        const float* from = nullptr;
+        float* to = nullptr;
+        float gain = 1.0f;
     };
 
     /** What is known about the cycle after the newest mark. */
@@ -91,9 +136,12 @@ private:
     bool findNextMark (const VoiceView& voice) noexcept;
     void lookUpCycle (const VoiceView& voice, double from) noexcept;
     bool followCycle (const VoiceView& voice, double from, double& cycleSamples, double& next) noexcept;
-    bool placeNextGrain() noexcept;
-    void placePlainGrain (double position, double left, double right) noexcept;
-    void placeStretchedGrain (double position, double left, double right, double stretch) noexcept;
+    bool placeNextGrain (Singer& singer, int extraIndex) noexcept;
+    void placePlainGrain (double spot, std::int64_t later, double position, double left, double right,
+                          const Route* routes, int numRoutes) noexcept;
+    void placeStretchedGrain (double spot, std::int64_t later, double position, double left, double right,
+                              double stretch, const Route* routes, int numRoutes) noexcept;
+    std::int64_t oldestMarkInUse() const noexcept;
 
     double rate = 0.0;
     int channels = 1, inputDelay = 0, latency = 0;
@@ -118,8 +166,15 @@ private:
     std::vector<double> correlation;
 
     // Grains laid down
-    std::int64_t currentMark = 1; // the last mark at or before `synthesis`
-    double synthesis = 0.0;       // where the next grain goes
+    Singer lead;
+
+    // The extra voices
+    std::array<ExtraVoice, maxExtraVoices> extraVoices;
+    std::array<Singer, maxExtraVoices> extraSingers;
+    std::array<std::int64_t, maxExtraVoices> extraLater {}; // their delays, in samples
+    std::array<bool, maxExtraVoices> extraSinging {};
+    std::vector<float> monoRing;                            // the two channels mixed, by input time
+    std::array<std::vector<float>, 2> extraRing;            // left and right
 
     CycleListener* listener = nullptr;
     int lateGrains = 0;

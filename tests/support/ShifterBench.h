@@ -123,6 +123,7 @@ struct Flatten final : PitchShifter::CycleListener
 struct Run
 {
     juce::AudioBuffer<float> shifted, dry;
+    juce::AudioBuffer<float> extra; // the extra voices, left then right; empty when not asked for
     int lateGrains = 0;
     int latency = 0;
 };
@@ -154,6 +155,9 @@ struct Bench
         result.dry.setSize (channels, length);
         result.latency = latency;
 
+        if (extraWanted)
+            result.extra.setSize (2, length);
+
         for (int i = 0; i < length; ++i)
         {
             if (eachSample != nullptr)
@@ -170,7 +174,18 @@ struct Bench
             }
 
             analyzer.push (mono / (float) channels);
-            shifter.process (analyzer, input, shifted, dry, channels);
+
+            if (extraWanted)
+            {
+                float extra[2] = { 123.0f, 123.0f }; // must be written, even with silence
+                shifter.process (analyzer, input, shifted, dry, extra, channels);
+                result.extra.setSample (0, i, extra[0]);
+                result.extra.setSample (1, i, extra[1]);
+            }
+            else
+            {
+                shifter.process (analyzer, input, shifted, dry, channels);
+            }
 
             for (int ch = 0; ch < channels; ++ch)
             {
@@ -189,6 +204,9 @@ struct Bench
 
     /** Called before each sample goes in, with its rank: to move a setting while the sound runs. */
     std::function<void (int)> eachSample;
+
+    /** Also asks the engine for its extra voices. */
+    bool extraWanted = false;
 };
 
 inline Run shift (const juce::AudioBuffer<float>& in, double rate, PitchShifter::CycleListener* listener, int inputDelay = 0)
