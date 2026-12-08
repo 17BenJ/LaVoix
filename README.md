@@ -6,18 +6,19 @@ Un plugin tout-en-un pour travailler les voix dans Ableton Live : nettoyage de l
 
 ## Où on en est
 
-**Étape 3 sur 6 — le nettoyage.** En plus du de-esser et de l'autotune, LaVoix nettoie maintenant la prise : il atténue les « pops » sur le micro, baisse les respirations trop fortes et efface les petits bruits de bouche. Les dix effets créatifs sont déjà dans la fenêtre mais **n'agissent pas encore** : ils arrivent aux étapes 4 et 5.
+**Étape 4 sur 7 — les voix en plus.** Trois effets créatifs fonctionnent maintenant : **Harmonies** (trois voix qui chantent avec toi, dans la gamme), **Doubleur** (deux copies de ta voix, à gauche et à droite) et **Formant** (le timbre de la voix, plus grave ou plus aigu, sans changer la note). Le bandeau du haut reçoit un menu de **presets**. Les sept autres effets sont dans la fenêtre, marqués « bientôt » : ils **n'agissent pas encore**.
 
 | Étape | Contenu | État |
 |---|---|---|
 | 1 | Plugin installable, fenêtre complète, réglages enregistrés avec le projet | faite |
 | 2 | De-esser et autotune (détection de la gamme, Écoute / Verrou) | faite |
 | 3 | Nettoyage : anti-pop, respirations, bruits de bouche | faite |
-| 4 | Harmonies, Doubleur, Formant, premiers préréglages | à venir |
-| 5 | Saturation, Lo-fi, Modulation, Stutter, Reverse, Delay, Reverb, tous les préréglages | à venir |
-| 6 | Réglage fin à l'oreille, d'après tes retours | à venir |
+| 4 | Harmonies, Doubleur, Formant, premiers presets | faite |
+| 5 | Deux modes : Live (comme aujourd'hui) et Scan (le plugin écoute toute la prise avant de la corriger) | à venir |
+| 6 | Saturation, Lo-fi, Modulation, Stutter, Reverse, Delay, Reverb, tous les presets | à venir |
+| 7 | Réglage fin à l'oreille, d'après tes retours | à venir |
 
-Le détail de ce qui est prévu se trouve dans le [document de conception](docs/superpowers/specs/2026-12-07-lavoix-design.md) et son [complément sur le nettoyage](docs/superpowers/specs/2026-12-07-lavoix-nettoyage-design.md).
+Le détail de ce qui est prévu se trouve dans le [document de conception](docs/superpowers/specs/2026-12-07-lavoix-design.md), son [complément sur le nettoyage](docs/superpowers/specs/2026-12-07-lavoix-nettoyage-design.md) et la [proposition pour les modes Live et Scan](docs/superpowers/specs/2026-12-08-lavoix-modes-design.md).
 
 ## Comment s'en servir
 
@@ -68,6 +69,62 @@ Glisse LaVoix sur la piste de voix et lance la lecture.
 - **Pour l'effet « autotune » marqué** : Vitesse à 100 et Humaniser à 0. Aux réglages d'origine (50 et 50), la correction est volontairement douce : une note très courte n'est ramenée qu'en partie.
 - **Quantité** : dose la correction, de 0 % (rien) à 100 % (la correction entière).
 - Sur le clavier, un point montre la note chantée et un contour clair la note visée. En dessous, deux courbes : la note chantée (terne) et la note corrigée (en couleur).
+
+**Presets** (en haut, à gauche des gains). Le menu PRESET donne d'un clic un style tout fait :
+
+| Preset | Ce qu'il fait |
+|---|---|
+| Par défaut | Le plugin comme à l'ouverture : autotune doux, aucun effet |
+| Naturel | Autotune discret, qui laisse vivre la voix |
+| Pop moderne | Autotune franc et un léger doublage |
+| Hard-tune | L'effet « autotune » marqué : la note saute d'un coup |
+| Voix doublée | La voix épaissie par deux copies, à gauche et à droite |
+| Chœur large | Tierce, quinte et octave basse, étalées dans la stéréo, plus le doublage |
+| Robot | Hard-tune, une octave en dessous et un timbre un peu assombri |
+| Voix grave | Le timbre descendu, la note inchangée |
+| Voix d'hélium | Le timbre monté, la note inchangée |
+
+- Un preset règle **le style** : les dix effets en entier, et le caractère de l'autotune (son interrupteur, Vitesse, Humaniser, Quantité).
+- Il ne touche **jamais** à la gamme (tonique, gamme, Écoute / Verrou, clavier), à la colonne Nettoyage ni aux gains Entrée et Sortie : ça, c'est ta prise et ton morceau, pas un style.
+- **(modifié)** s'affiche à côté du nom dès qu'un réglage de style n'est plus celui du preset — que tu l'aies tourné à la main ou qu'une automation l'ait déplacé. Rechoisis le preset pour retrouver ses réglages.
+- **Par défaut** remet les effets et le caractère de l'autotune comme sur un plugin neuf.
+- Le preset choisi est enregistré avec le projet. Le menu lui-même ne s'automatise pas ; chacun des réglages qu'il pose, oui.
+
+**Effets créatifs** (en bas). Une tuile par effet : un clic sur la tuile affiche ses réglages, son interrupteur l'allume. Trois effets fonctionnent ; les sept marqués « bientôt » n'ont pas encore d'interrupteur — leurs réglages sont visibles, estompés, et ne changent rien au son pour l'instant.
+
+*Harmonies.* Trois voix en plus, fabriquées à partir de la tienne, qui chantent avec toi.
+
+- **Voix 1, Voix 2, Voix 3** : la note de chaque voix par rapport à la tienne (Tierce ↑, Quinte ↑, Octave ↓…). Les notes sont prises **dans la gamme de l'autotune** : une tierce est majeure ou mineure selon la note que tu chantes, comme le ferait un choriste.
+- **Niveau 1, Niveau 2, Niveau 3** : le volume de chaque voix. À 0, la voix est coupée.
+- **Largeur** : écarte les voix — la première à gauche, la deuxième à droite, la troisième au centre. À 0, tout est au centre.
+- **Verrouille la gamme pour des harmonies stables.** En Écoute, tant que le plugin n'est pas sûr de la gamme (et aussi en gamme Chromatique), les intervalles sont fixes : la tierce est toujours majeure, par exemple. Quand il trouve la gamme, les harmonies s'y rangent, et une note peut donc changer en cours de route.
+- Les harmonies suivent l'autotune : allumé, elles sont justes ; éteint, elles suivent ta voix telle qu'elle est chantée.
+- Les consonnes et les souffles ne sont pas repris : seules les notes le sont. Un « s » ne se retrouve pas triplé.
+
+*Doubleur.* Deux copies de ta voix, l'une à gauche, l'autre à droite, très légèrement désaccordées et décalées : comme si tu avais chanté la même prise trois fois.
+
+- **Quantité** : le volume des deux copies. À 0, rien n'est ajouté.
+- **Désaccord** : de combien les copies s'écartent de ta note, en centièmes de demi-ton — l'une un peu au-dessus, l'autre un peu en dessous. À 0, il ne reste que le décalage dans le temps.
+- **Largeur** : à 100 %, une copie tout à gauche et l'autre tout à droite ; à 0, les deux au centre.
+- Le doubleur, lui, reprend tout : consonnes et souffles compris.
+
+*Formant.* Change le timbre de la voix sans changer la note : vers le bas, une voix plus grave, plus large ; vers le haut, une voix plus fine, jusqu'à l'effet « hélium ».
+
+- **Formant** : de −12 à +12 demi-tons. Deux ou trois crans suffisent pour une couleur ; au-delà, c'est un effet.
+- Seules les notes changent de timbre ; les consonnes restent comme elles sont.
+- Le volume peut bouger avec le réglage (selon la voyelle, la voix ressort plus ou moins) : rattrape avec le bouton Sortie.
+
+*Niveau.* Les harmonies et le doubleur s'ajoutent à ta voix : le son sort plus fort. Garde un œil sur le vumètre de sortie et baisse Sortie s'il monte trop.
+
+*Anciens projets.* Un projet enregistré avant cette étape s'ouvre avec Harmonies, Doubleur et Formant éteints, quoi qu'aient dit leurs interrupteurs (ils ne faisaient rien alors) : il sonne comme avant.
+
+*Limites connues de cette étape.*
+
+- Les harmonies et le doubleur ont été réglés sur des voix de synthèse, pas encore à l'oreille sur de vraies prises : dis-moi ce que tu entends, c'est l'objet de l'étape 7.
+- Sur les notes très graves (en dessous de 95 Hz environ, le bas d'une voix de basse), le Formant vers le grave est limité : à fond, le timbre descend moins que sur les autres notes.
+- Sur les notes très aiguës, un Formant poussé à fond vers le bas peut faire perdre beaucoup de volume.
+- En mono, les copies du doubleur se superposent à la voix : le son s'épaissit mais se colore aussi (un léger effet de chorus). Le doubleur est fait pour la stéréo.
+- Allumer ou éteindre le Formant prend quelques centièmes de seconde, le temps d'un fondu : pas de clic, mais pas d'effet instantané non plus.
 
 LaVoix retarde le son de 0,2 seconde : le temps d'écouter la voix avant d'agir dessus. Ableton compense ce retard tout seul : à la lecture et à l'export, la voix reste calée sur le reste du morceau, et une automation tombe au bon endroit. Une seule chose à savoir : quand tu tournes un bouton pendant la lecture, tu entends le changement 0,2 seconde plus tard.
 
@@ -159,6 +216,12 @@ build/lavoix_render demo sortie.wav tuneLock=1 tuneKey=9 tuneScale=1 --spectrogr
 ```
 
 Les réglages du nettoyage que l'hôte ne voit pas se donnent de la même façon : `popOn=`, `breathOn=`, `mouthOn=` et `popListen=`, `breathListen=`, `mouthListen=` (0 ou 1), `breathSens=` (0 à 100).
+
+Un preset se choisit par son nom ou son rang dans le menu, et `--stereo` joue un son mono sur une piste stéréo, comme le fait Ableton (les harmonies et le doubleur ont alors une gauche et une droite où s'étaler) :
+
+```bash
+build/lavoix_render demo choeur.wav preset="Chœur large" tuneLock=1 tuneKey=9 tuneScale=1 --stereo
+```
 
 À chaque envoi de code, GitHub refait tout cela pour Mac et Windows, lance les tests et le validateur [pluginval](https://github.com/Tracktion/pluginval), puis publie le résultat (voir [`.github/workflows/build.yml`](.github/workflows/build.yml)).
 

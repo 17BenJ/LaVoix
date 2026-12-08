@@ -2,23 +2,31 @@
 // it: nobody can listen while the plugin is being built, so this is how its
 // sound is checked from a plain command line.
 //
-//   lavoix_render <entrée.wav | demo> <sortie.wav> [id=valeur ...] [--spectrogramme fichier.png]
+//   lavoix_render <entrée.wav | demo> <sortie.wav> [preset=nom ou rang] [id=valeur ...]
+//                 [--stereo] [--spectrogramme fichier.png]
 //
 // "demo" is a sung phrase made on the spot. Settings are given as the host
 // shows them, for instance: tuneLock=1 tuneKey=9 tuneScale=1 tuneSpeed=100
+//
+// "preset=" names a preset of the menu ("Chœur large") or gives its rank
+// (5); wherever it stands, it is applied first, and the settings given
+// beside it then change what it set. "--stereo" plays a mono sound on a
+// stereo track, as Ableton does: the harmonies and the doubler then have
+// a left and a right to spread over.
 //
 // The cleaning settings the host does not see are given the same way:
 // popOn= breathOn= mouthOn= (0 or 1), breathSens= (0 to 100), and
 // popListen= breathListen= mouthListen= (0 or 1).
 //
 // Exit code: 0 when all went well, 1 for a file that cannot be read or
-// written, 2 for a setting that does not exist.
+// written, 2 for a setting or a preset that does not exist.
 
 #include "PluginProcessor.h"
 #include "dsp/VoiceAnalyzer.h"
 #include "music/KeyDetector.h"
 #include "music/Scales.h"
 #include "params/ParamIDs.h"
+#include "presets/Presets.h"
 #include "support/Measure.h"
 #include "support/Phrases.h"
 
@@ -223,13 +231,26 @@ bool setLocalSetting (LaVoixProcessor& processor, const juce::String& id, float 
 
     return false;
 }
+
+/** The rank of the preset an argument asks for, by its name or by its rank; -1 when there is none. */
+int presetAsked (const juce::String& wanted)
+{
+    if (wanted.isNotEmpty() && wanted.containsOnly ("0123456789"))
+    {
+        const int rank = wanted.getIntValue();
+        return rank < (int) presets::all().size() ? rank : -1;
+    }
+
+    return presets::indexOf (wanted.toRawUTF8());
+}
 } // namespace
 
 int main (int argc, char* argv[])
 {
     if (argc < 3)
     {
-        std::cerr << "usage : lavoix_render <entrée.wav | demo> <sortie.wav> [id=valeur ...] [--spectrogramme fichier.png]\n";
+        std::cerr << "usage : lavoix_render <entrée.wav | demo> <sortie.wav> [preset=nom ou rang] [id=valeur ...] "
+                     "[--stereo] [--spectrogramme fichier.png]\n";
         return 1;
     }
 
@@ -250,6 +271,32 @@ int main (int argc, char* argv[])
 
     LaVoixProcessor processor;
     juce::File spectrogramFile;
+    bool onStereoTrack = false;
+
+    // The preset first, wherever it stands: the settings given beside it change what it set.
+    for (int i = 3; i < argc; ++i)
+    {
+        const juce::String argument = text (argv[i]);
+
+        if (argument == "--spectrogramme")
+        {
+            ++i; // the file's name is not a setting
+            continue;
+        }
+
+        if (! argument.startsWith ("preset="))
+            continue;
+
+        const int preset = presetAsked (argument.fromFirstOccurrenceOf ("=", false, false));
+
+        if (preset < 0)
+        {
+            std::cerr << text ("preset inconnu : ") << argument << "\n";
+            return 2;
+        }
+
+        processor.applyPreset (preset);
+    }
 
     for (int i = 3; i < argc; ++i)
     {
@@ -260,6 +307,15 @@ int main (int argc, char* argv[])
             spectrogramFile = here.getChildFile (argv[++i]);
             continue;
         }
+
+        if (argument == "--stereo")
+        {
+            onStereoTrack = true;
+            continue;
+        }
+
+        if (argument.startsWith ("preset="))
+            continue;
 
         const auto id = argument.upToFirstOccurrenceOf ("=", false, false);
         const float value = argument.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
@@ -273,6 +329,13 @@ int main (int argc, char* argv[])
 
         if (parameter != nullptr)
             parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+    }
+
+    // A mono sound on a stereo track: the same on both sides.
+    if (onStereoTrack && input.samples.getNumChannels() == 1)
+    {
+        input.samples.setSize (2, input.samples.getNumSamples(), true);
+        input.samples.copyFrom (1, 0, input.samples, 0, 0, input.samples.getNumSamples());
     }
 
     // Through the plugin, block by block, as a host would.

@@ -13,7 +13,7 @@ constexpr int noticeHeight = 22;
 constexpr int noticePadding = 20;
 constexpr int buildLabelGap = 10;
 
-/** "0.3" out of "0.3.0": the notice names the stage, the build code names the build. */
+/** "0.4" out of "0.4.0": the notice names the stage, the build code names the build. */
 juce::String shortVersion()
 {
     const auto parts = juce::StringArray::fromTokens (buildInfo::version(), ".", "");

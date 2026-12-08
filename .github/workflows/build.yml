@@ -76,11 +76,13 @@ jobs:
         run: |
           build/lavoix_render demo demo.wav --spectrogramme spectrogramme.png | tee essai.txt
           grep -q "grains en retard : 0" essai.txt
+          build/lavoix_render demo choeur.wav preset=5 --stereo | tee essai-choeur.txt
+          grep -q "grains en retard : 0" essai-choeur.txt
 
       # The picture is published; the build code it reports must be this commit's.
       - name: Aperçu de l'interface et code de fabrication
         run: |
-          xvfb-run -a build/lavoix_snapshot apercu.png 8 demo | tee apercu.txt
+          xvfb-run -a build/lavoix_snapshot apercu.png 0 demo preset=5 | tee apercu.txt
           grep -qx "fabrication ${GITHUB_SHA::7}" apercu.txt
 
       - name: Répétition de la commande d'installation Mac (bash et zsh)
@@ -231,7 +233,7 @@ jobs:
         run: |
           ls -l paquets
           {
-            echo "Fabrication automatique de LaVoix — étape 3 sur 6 : le nettoyage (de-esser, anti-pop, respirations, bruits de bouche) et l'autotune fonctionnent ; les effets créatifs sont dans la fenêtre mais n'agissent pas encore."
+            echo "Fabrication automatique de LaVoix — étape 4 sur 7 : le nettoyage, l'autotune et trois effets créatifs (Harmonies, Doubleur, Formant) fonctionnent, avec un premier menu de presets ; les sept autres effets sont dans la fenêtre, marqués « bientôt », et n'agissent pas encore."
             echo
             echo "- Code de fabrication : **${GITHUB_SHA::7}** (le même s'affiche en haut de la fenêtre du plugin)"
             echo "- Branche : $BRANCHE"
