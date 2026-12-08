@@ -1684,14 +1684,14 @@ TEST_CASE ("le libellé de gamme tient toujours dans sa place", "[editor]")
     }
 }
 
-TEST_CASE ("le bandeau annonce l'étape 2", "[editor]")
+TEST_CASE ("le bandeau annonce l'étape 3", "[editor]")
 {
     LaVoixProcessor processor;
     auto editor = openEditor (processor);
     auto& notice = require<juce::Label> (*editor, "stageNotice");
 
-    CHECK (juce::String (buildInfo::version()) == "0.2.0");
-    CHECK (notice.getText() == utf8 ("v0.2 · étape 2 : de-esser et autotune actifs, effets créatifs à venir"));
+    CHECK (juce::String (buildInfo::version()) == "0.3.0");
+    CHECK (notice.getText() == utf8 ("v0.3 · étape 3 : nettoyage et autotune actifs, effets créatifs à venir"));
     CHECK_FALSE (notice.getText().contains (utf8 ("pas encore traité")));
 
     // Fully shown, and clear of the build code to its right.

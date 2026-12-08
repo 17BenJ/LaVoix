@@ -1,10 +1,10 @@
 ﻿LaVoix — installation
 =====================
 
-Où on en est : étape 2 sur 5. Le de-esser et l'autotune fonctionnent. Les dix
-effets créatifs sont déjà dans la fenêtre mais n'agissent pas encore : ils
-arrivent aux étapes suivantes. Le mode d'emploi est plus bas, sous « Comment
-s'en servir ».
+Où on en est : étape 3 sur 6. Le nettoyage (de-esser, anti-pop, respirations,
+bruits de bouche) et l'autotune fonctionnent. Les dix effets créatifs sont
+déjà dans la fenêtre mais n'agissent pas encore : ils arrivent aux étapes
+suivantes. Le mode d'emploi est plus bas, sous « Comment s'en servir ».
 
 
 macOS
@@ -70,9 +70,9 @@ Dans Ableton Live
    une piste audio où se trouve une voix.
 
 Ce qu'il faut voir : la fenêtre s'ouvre, les deux vumètres en haut à droite
-bougent quand la piste joue, la barre « Réduction » du de-esser réagit aux
-« s », et les courbes de l'autotune défilent quand la voix chante. La fenêtre
-s'agrandit en tirant son coin inférieur droit.
+bougent quand la piste joue, la petite barre de la ligne « De-esser » réagit
+aux « s », et les courbes de l'autotune défilent quand la voix chante. La
+fenêtre s'agrandit en tirant son coin inférieur droit.
 
 Quelle version ai-je ? En haut de la fenêtre, à côté du nom, un petit code
 (par exemple « 69cb308 ») identifie la fabrication. Le même code figure sur
@@ -82,17 +82,74 @@ la page de téléchargement : s'ils sont identiques, tu as bien la dernière.
 Comment s'en servir
 -------------------
 
-De-esser (à gauche). Il repère tout seul les « s », « ch », « f » et les
-baisse au moment où ils passent, sans toucher au reste.
+Nettoyage (à gauche). Quatre lignes, une par module : De-esser, Anti-pop,
+Respirations, Bouche. Chaque ligne a son interrupteur et un petit témoin qui
+montre ce que le module est en train de retirer : une barre pour les trois
+premiers, un point qui s'allume à chaque clic effacé pour la bouche. Clique
+sur une ligne pour afficher ses réglages juste en dessous.
+
+De-esser. Il repère tout seul les « s », « ch », « f » et les baisse au
+moment où ils passent, sans toucher au reste.
 
 - Quantité : de combien les sifflantes sont baissées.
 - Douceur : vers la gauche, le de-esser agit franchement, d'un coup, et
   relâche vite ; vers la droite, il dose selon la force du sifflement et
   relâche lentement (plus doux, plus naturel).
-- Écoute : fait entendre uniquement ce qui est retiré, pour régler à
-  l'oreille. À couper ensuite.
-- La barre « Réduction » montre de combien de décibels le son est baissé à
-  chaque sifflante.
+
+Anti-pop. Un « pop », c'est le coup de souffle qui cogne le micro sur un
+« p » ou un « b ». LaVoix baisse le grave juste pendant le coup, puis le
+rend. La note chantée n'est pas touchée.
+
+- Quantité : de combien le coup est atténué. Vers la gauche, on l'entend
+  encore un peu ; à fond, il disparaît presque. À 0, le module ne fait rien.
+
+Respirations. Il reconnaît les prises d'air entre les phrases et les baisse
+en douceur, du début à la fin, sans toucher aux mots.
+
+- Quantité : c'est un plafond. Vers le milieu, seules les respirations
+  fortes sont baissées, et elles deviennent discrètes ; les petites restent
+  comme elles sont. À fond, toutes les respirations reconnues sont retirées
+  — ramenées au niveau du bruit de fond de la prise, pas plus bas, pour ne
+  pas laisser un « trou ». À 0, le module ne fait rien.
+- Sensibilité : ce qui compte comme une respiration. Vers la gauche,
+  seulement les respirations évidentes ; vers la droite, aussi les courtes
+  et les faibles, avec plus de risque de toucher une consonne soufflée
+  (« f », « h », fin de mot).
+- PASSAGES CHUCHOTÉS : dans un chuchotement, LaVoix ne peut pas toujours
+  distinguer un mot d'un souffle. Sur ces passages, baisse Quantité à 0 (le
+  réglage s'automatise).
+
+Bouche. Il efface les petits clics de lèvres, de langue ou de salive, dans
+les silences comme par-dessus une note tenue. Il ne retire que les quelques
+millièmes de seconde du clic.
+
+- Sensibilité : vers la gauche, seulement les clics nets ; vers la droite,
+  aussi les clics faibles, avec plus de risque d'adoucir un « t » ou un
+  « k ». À 0, le module ne fait rien.
+
+Écoute (sous les réglages de chaque ligne) : fait entendre uniquement ce que
+le module retire, pour régler à l'oreille.
+
+- Une seule Écoute à la fois : en allumer une éteint les autres. La ligne
+  qui est en Écoute est entourée en jaune, même quand tu regardes une autre
+  ligne.
+- Les Écoute de l'anti-pop, des respirations et de la bouche ne sont jamais
+  enregistrées : à l'ouverture d'un projet elles sont éteintes, pour qu'un
+  export ne parte pas avec une Écoute oubliée.
+- Celle du de-esser, elle, est enregistrée avec le projet comme avant :
+  pense à la couper.
+
+Automation. Chaque module a un réglage qu'Ableton peut automatiser :
+Quantité pour le de-esser, l'anti-pop et les respirations, Sensibilité pour
+la bouche. Pour l'anti-pop, les respirations et la bouche, ce réglage à 0
+revient à éteindre le module : c'est comme ça qu'on l'allume et l'éteint par
+automation. Leurs trois interrupteurs et la Sensibilité des respirations
+sont enregistrés avec le projet, mais ne s'automatisent pas.
+
+Anciens projets. Un projet enregistré avec une version précédente sonne
+comme avant : l'anti-pop, les respirations et la bouche y sont éteints.
+Allume-les ligne par ligne si tu veux nettoyer la prise. Sur une piste où tu
+poses LaVoix pour la première fois, ils sont allumés, sur des réglages doux.
 
 Autotune (au centre).
 

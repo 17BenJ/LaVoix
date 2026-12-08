@@ -231,7 +231,7 @@ jobs:
         run: |
           ls -l paquets
           {
-            echo "Fabrication automatique de LaVoix — étape 2 sur 5 : le de-esser et l'autotune fonctionnent ; les effets créatifs sont dans la fenêtre mais n'agissent pas encore."
+            echo "Fabrication automatique de LaVoix — étape 3 sur 6 : le nettoyage (de-esser, anti-pop, respirations, bruits de bouche) et l'autotune fonctionnent ; les effets créatifs sont dans la fenêtre mais n'agissent pas encore."
             echo
             echo "- Code de fabrication : **${GITHUB_SHA::7}** (le même s'affiche en haut de la fenêtre du plugin)"
             echo "- Branche : $BRANCHE"

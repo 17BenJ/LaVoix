@@ -5,14 +5,14 @@
 
 namespace
 {
-const char* const stageNotice = " · étape 2 : de-esser et autotune actifs, effets créatifs à venir";
+const char* const stageNotice = " · étape 3 : nettoyage et autotune actifs, effets créatifs à venir";
 constexpr int sidePadding = 20;
 constexpr int nameWidth = 96;
 constexpr int noticeHeight = 22;
 constexpr int noticePadding = 20;
 constexpr int buildLabelGap = 10;
 
-/** "0.2" out of "0.2.0": the notice names the stage, the build code names the build. */
+/** "0.3" out of "0.3.0": the notice names the stage, the build code names the build. */
 juce::String shortVersion()
 {
     const auto parts = juce::StringArray::fromTokens (buildInfo::version(), ".", "");

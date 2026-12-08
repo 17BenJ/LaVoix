@@ -1,33 +1,58 @@
 # LaVoix
 
-Un plugin tout-en-un pour travailler les voix dans Ableton Live : de-esser intelligent, autotune qui trouve la gamme tout seul, et dix effets créatifs. Formats VST3 (Mac et Windows) et Audio Unit (Mac).
+Un plugin tout-en-un pour travailler les voix dans Ableton Live : nettoyage de la prise (de-esser, anti-pop, respirations, bruits de bouche), autotune qui trouve la gamme tout seul, et dix effets créatifs. Formats VST3 (Mac et Windows) et Audio Unit (Mac).
 
 ![Aperçu de la fenêtre](https://github.com/17BenJ/LaVoix/releases/download/dernier-build/apercu.png)
 
 ## Où on en est
 
-**Étape 2 sur 5 — le de-esser et l'autotune.** Le plugin traite maintenant le son : le de-esser adoucit les « s » et l'autotune ramène les notes dans la gamme, qu'il trouve en écoutant la voix. Les dix effets créatifs sont déjà dans la fenêtre mais **n'agissent pas encore** : ils arrivent aux étapes 3 et 4.
+**Étape 3 sur 6 — le nettoyage.** En plus du de-esser et de l'autotune, LaVoix nettoie maintenant la prise : il atténue les « pops » sur le micro, baisse les respirations trop fortes et efface les petits bruits de bouche. Les dix effets créatifs sont déjà dans la fenêtre mais **n'agissent pas encore** : ils arrivent aux étapes 4 et 5.
 
 | Étape | Contenu | État |
 |---|---|---|
 | 1 | Plugin installable, fenêtre complète, réglages enregistrés avec le projet | faite |
 | 2 | De-esser et autotune (détection de la gamme, Écoute / Verrou) | faite |
-| 3 | Harmonies, Doubleur, Formant | à venir |
-| 4 | Saturation, Lo-fi, Modulation, Stutter, Reverse, Delay, Reverb, préréglages | à venir |
-| 5 | Réglage fin à l'oreille, d'après tes retours | à venir |
+| 3 | Nettoyage : anti-pop, respirations, bruits de bouche | faite |
+| 4 | Harmonies, Doubleur, Formant, premiers préréglages | à venir |
+| 5 | Saturation, Lo-fi, Modulation, Stutter, Reverse, Delay, Reverb, tous les préréglages | à venir |
+| 6 | Réglage fin à l'oreille, d'après tes retours | à venir |
 
-Le détail de ce qui est prévu se trouve dans le [document de conception](docs/superpowers/specs/2026-12-07-lavoix-design.md).
+Le détail de ce qui est prévu se trouve dans le [document de conception](docs/superpowers/specs/2026-12-07-lavoix-design.md) et son [complément sur le nettoyage](docs/superpowers/specs/2026-12-07-lavoix-nettoyage-design.md).
 
 ## Comment s'en servir
 
 Glisse LaVoix sur la piste de voix et lance la lecture.
 
-**De-esser** (à gauche). Il repère tout seul les « s », « ch », « f » et les baisse au moment où ils passent, sans toucher au reste.
+**Nettoyage** (à gauche). Quatre lignes, une par module : De-esser, Anti-pop, Respirations, Bouche. Chaque ligne a son interrupteur et un petit témoin qui montre ce que le module est en train de retirer : une barre pour les trois premiers, un point qui s'allume à chaque clic effacé pour la bouche. Clique sur une ligne pour afficher ses réglages juste en dessous.
+
+*De-esser.* Il repère tout seul les « s », « ch », « f » et les baisse au moment où ils passent, sans toucher au reste.
 
 - **Quantité** : de combien les sifflantes sont baissées.
 - **Douceur** : vers la gauche, le de-esser agit franchement, d'un coup, et relâche vite ; vers la droite, il dose selon la force du sifflement et relâche lentement (plus doux, plus naturel).
-- **Écoute** : fait entendre uniquement ce qui est retiré, pour régler à l'oreille. À couper ensuite.
-- La barre **Réduction** montre de combien de décibels le son est baissé à chaque sifflante.
+
+*Anti-pop.* Un « pop », c'est le coup de souffle qui cogne le micro sur un « p » ou un « b ». LaVoix baisse le grave juste pendant le coup, puis le rend. La note chantée n'est pas touchée.
+
+- **Quantité** : de combien le coup est atténué. Vers la gauche, on l'entend encore un peu ; à fond, il disparaît presque. À 0, le module ne fait rien.
+
+*Respirations.* Il reconnaît les prises d'air entre les phrases et les baisse en douceur, du début à la fin, sans toucher aux mots.
+
+- **Quantité** : c'est un plafond. Vers le milieu, seules les respirations fortes sont baissées, et elles deviennent discrètes ; les petites restent comme elles sont. À fond, toutes les respirations reconnues sont retirées — ramenées au niveau du bruit de fond de la prise, pas plus bas, pour ne pas laisser un « trou ». À 0, le module ne fait rien.
+- **Sensibilité** : ce qui compte comme une respiration. Vers la gauche, seulement les respirations évidentes ; vers la droite, aussi les courtes et les faibles, avec plus de risque de toucher une consonne soufflée (« f », « h », fin de mot).
+- **Passages chuchotés** : dans un chuchotement, LaVoix ne peut pas toujours distinguer un mot d'un souffle. Sur ces passages, baisse Quantité à 0 (le réglage s'automatise).
+
+*Bouche.* Il efface les petits clics de lèvres, de langue ou de salive, dans les silences comme par-dessus une note tenue. Il ne retire que les quelques millièmes de seconde du clic.
+
+- **Sensibilité** : vers la gauche, seulement les clics nets ; vers la droite, aussi les clics faibles, avec plus de risque d'adoucir un « t » ou un « k ». À 0, le module ne fait rien.
+
+*Écoute* (sous les réglages de chaque ligne) : fait entendre uniquement ce que le module retire, pour régler à l'oreille.
+
+- Une seule Écoute à la fois : en allumer une éteint les autres. La ligne qui est en Écoute est entourée en jaune, même quand tu regardes une autre ligne.
+- Les Écoute de l'anti-pop, des respirations et de la bouche ne sont jamais enregistrées : à l'ouverture d'un projet elles sont éteintes, pour qu'un export ne parte pas avec une Écoute oubliée.
+- Celle du de-esser, elle, est enregistrée avec le projet comme avant : pense à la couper.
+
+*Automation.* Chaque module a un réglage qu'Ableton peut automatiser : Quantité pour le de-esser, l'anti-pop et les respirations, Sensibilité pour la bouche. Pour l'anti-pop, les respirations et la bouche, ce réglage à 0 revient à éteindre le module : c'est comme ça qu'on l'allume et l'éteint par automation. Leurs trois interrupteurs et la Sensibilité des respirations sont enregistrés avec le projet, mais ne s'automatisent pas.
+
+*Anciens projets.* Un projet enregistré avec une version précédente sonne comme avant : l'anti-pop, les respirations et la bouche y sont éteints. Allume-les ligne par ligne si tu veux nettoyer la prise. Sur une piste où tu poses LaVoix pour la première fois, ils sont allumés, sur des réglages doux.
 
 **Autotune** (au centre).
 
@@ -129,6 +154,8 @@ cmake --build build --config Release --target lavoix_render
 ```bash
 build/lavoix_render demo sortie.wav tuneLock=1 tuneKey=9 tuneScale=1 --spectrogramme spectrogramme.png
 ```
+
+Les réglages du nettoyage que l'hôte ne voit pas se donnent de la même façon : `popOn=`, `breathOn=`, `mouthOn=` et `popListen=`, `breathListen=`, `mouthListen=` (0 ou 1), `breathSens=` (0 à 100).
 
 À chaque envoi de code, GitHub refait tout cela pour Mac et Windows, lance les tests et le validateur [pluginval](https://github.com/Tracktion/pluginval), puis publie le résultat (voir [`.github/workflows/build.yml`](.github/workflows/build.yml)).
 

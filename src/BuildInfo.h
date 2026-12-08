@@ -7,6 +7,6 @@ namespace buildInfo
     Shown in the window so a build can be told from the next one. */
 const char* id() noexcept;
 
-/** The version of the plugin ("0.2.0"), the one the host shows. */
+/** The version of the plugin ("0.3.0"), the one the host shows. */
 const char* version() noexcept;
 } // namespace buildInfo
