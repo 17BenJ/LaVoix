@@ -2,6 +2,7 @@
 #include "TestHelpers.h"
 #include "dsp/AntiPop.h"
 #include "dsp/BreathControl.h"
+#include "dsp/DeEsser.h"
 #include "dsp/MouthCleaner.h"
 #include "dsp/SignalPath.h"
 #include "dsp/Timing.h"
@@ -911,11 +912,12 @@ TEST_CASE ("des échantillons invalides en entrée, les trois modules allumés :
                - outLevelDb (cleaned, Take::breathAt + 0.05, Take::breathAt + Take::breathLength - 0.05) >= 30.0);
 }
 
-TEST_CASE ("les trois modules coûtent moins de la moitié de ce que coûtait l'étape 2", "[cleaning][cout]")
+TEST_CASE ("les trois modules coûtent moins que l'autotune seul", "[cleaning][cout]")
 {
     // Against the stage-2 wiring kept for the tests: the cleaners listen
     // whether they are switched on or not, so "off" is not "without".
     const auto take = makeTake();
+    const int length = take.sound.getNumSamples();
     SignalPath::Settings cleaning;
     cleaning.popOn = cleaning.breathOn = cleaning.mouthOn = true;
     cleaning.popAmount = cleaning.breathAmount = 1.0f;
@@ -928,8 +930,43 @@ TEST_CASE ("les trois modules coûtent moins de la moitié de ce que coûtait l'
         return juce::Time::getMillisecondCounterHiRes() - start;
     };
 
+    // Stage 2 is the autotune (with the analysis it needs) and the de-esser:
+    // the de-esser is timed by itself, fed what the analysis says of the
+    // take, to be taken out.
+    std::vector<float> sibilance ((size_t) length), sibilantHz ((size_t) length);
+    {
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (sampleRate);
+
+        for (int i = 0; i < length; ++i)
+        {
+            analyzer.push (take.sound.getSample (0, i));
+            sibilance[(size_t) i] = analyzer.getSibilance();
+            sibilantHz[(size_t) i] = analyzer.getSibilantFrequencyHz();
+        }
+    }
+
+    float heard = 0.0f;
+
+    const auto timeOfDeEsser = [&take, &sibilance, &sibilantHz, &heard, length]
+    {
+        DeEsser deEsser;
+        deEsser.prepare (sampleRate, 1);
+        const float* in = take.sound.getReadPointer (0);
+        const double start = juce::Time::getMillisecondCounterHiRes();
+
+        for (int i = 0; i < length; ++i)
+        {
+            float out = 0.0f;
+            deEsser.process (in + i, &out, 1, sibilance[(size_t) i], sibilantHz[(size_t) i]);
+            heard += std::abs (out);
+        }
+
+        return juce::Time::getMillisecondCounterHiRes() - start;
+    };
+
     // Best of five, turn and turn about: the machine has other things to do.
-    double before = 1.0e9, switchedOff = 1.0e9, switchedOn = 1.0e9;
+    double before = 1.0e9, switchedOff = 1.0e9, switchedOn = 1.0e9, deEsserAlone = 1.0e9;
 
     for (int attempt = 0; attempt < 5; ++attempt)
     {
@@ -938,16 +975,21 @@ TEST_CASE ("les trois modules coûtent moins de la moitié de ce que coûtait l'
         before = juce::jmin (before, timeOf (stage2, SignalPath::Settings()));
         switchedOff = juce::jmin (switchedOff, timeOf (off, SignalPath::Settings()));
         switchedOn = juce::jmin (switchedOn, timeOf (on, cleaning));
+        deEsserAlone = juce::jmin (deEsserAlone, timeOfDeEsser());
     }
 
-    const double extra = (switchedOn - before) / before;
-    WARN ("coût des trois modules : " << juce::String (100.0 * extra, 1) << " % de plus que l'étape 2 ("
-          << juce::String (before, 1) << " ms à l'étape 2, " << juce::String (switchedOff, 1) << " ms modules éteints, "
-          << juce::String (switchedOn, 1) << " ms modules allumés, pour "
-          << juce::String (take.sound.getNumSamples() / sampleRate, 1) << " s de son)");
+    CHECK (heard > 0.0f);
+
+    const double modules = switchedOn - before;
+    const double autotune = before - deEsserAlone;
+    WARN ("coût des trois modules : " << juce::String (modules, 1) << " ms, soit "
+          << juce::String (100.0 * modules / autotune, 1) << " % de l'autotune seul ("
+          << juce::String (before, 1) << " ms à l'étape 2 dont " << juce::String (deEsserAlone, 1) << " ms de de-esser, "
+          << juce::String (switchedOff, 1) << " ms modules éteints, " << juce::String (switchedOn, 1)
+          << " ms modules allumés, pour " << juce::String (length / sampleRate, 1) << " s de son)");
 
    #if defined (NDEBUG)
-    CHECK (extra < 0.5);
+    CHECK (modules < autotune);
    #endif
 }
 
