@@ -15,6 +15,81 @@ juce::RangedAudioParameter& findParameter (juce::AudioProcessorValueTreeState& s
     jassert (parameter != nullptr); // every ID comes from ParamIDs
     return *parameter;
 }
+
+//==============================================================================
+// What a knob and a pill look like, whatever they set.
+
+void styleKnob (juce::Slider& slider, juce::Colour accent)
+{
+    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    slider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
+                                juce::MathConstants<float>::pi * 2.75f, true);
+    slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
+}
+
+juce::Rectangle<int> knobTextArea (juce::Rectangle<int> bounds, bool textBelow)
+{
+    return textBelow ? bounds.removeFromBottom (textRowHeight)
+                     : bounds.withTrimmedRight (bounds.getHeight() + textGap);
+}
+
+void layoutKnob (juce::Slider& slider, juce::Rectangle<int> bounds, bool textBelow)
+{
+    if (textBelow)
+    {
+        bounds.removeFromBottom (textRowHeight + textGap);
+        const int size = juce::jmin (bounds.getWidth(), bounds.getHeight());
+        slider.setBounds (bounds.withSizeKeepingCentre (size, size));
+    }
+    else
+    {
+        slider.setBounds (bounds.removeFromRight (bounds.getHeight()));
+    }
+}
+
+/** The knob's name, or its value while it is pointed at or moved. */
+void paintKnobText (juce::Graphics& g, juce::Rectangle<int> area, const juce::String& text, bool isValue, bool textBelow)
+{
+    g.setColour (isValue ? theme::text : theme::textDim);
+    g.setFont (isValue ? theme::valueFont() : theme::labelFont());
+    g.drawText (text, area, textBelow ? juce::Justification::centred : juce::Justification::centredRight, false);
+}
+
+enum class PillLabel { none, below, right };
+
+void layoutPill (juce::Button& button, juce::Rectangle<int> bounds, PillLabel placement)
+{
+    switch (placement)
+    {
+        case PillLabel::none:
+            button.setBounds (bounds);
+            break;
+
+        case PillLabel::below:
+            bounds.removeFromBottom (textRowHeight + textGap);
+            button.setBounds (bounds.withSizeKeepingCentre (pillWidth + 8, pillHeight + 8));
+            break;
+
+        case PillLabel::right:
+            button.setBounds (bounds.removeFromLeft (pillWidth + 4));
+            break;
+    }
+}
+
+void paintPillLabel (juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& label, PillLabel placement)
+{
+    if (placement == PillLabel::none)
+        return;
+
+    g.setColour (theme::textDim);
+    g.setFont (theme::labelFont());
+
+    if (placement == PillLabel::below)
+        g.drawText (label, bounds.removeFromBottom (textRowHeight), juce::Justification::centred, false);
+    else
+        g.drawText (label, bounds.withTrimmedLeft (pillWidth + 12), juce::Justification::centredLeft, false);
+}
 } // namespace
 
 //==============================================================================
@@ -54,11 +129,7 @@ Knob::Knob (juce::AudioProcessorValueTreeState& state, const char* id, juce::Col
       placement (labelPlacement),
       attachment (parameter, slider)
 {
-    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-    slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
-                                juce::MathConstants<float>::pi * 2.75f, true);
-    slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
+    styleKnob (slider, accent);
     slider.onValueChange = [this] { repaint(); };
     slider.onDragStart = [this] { repaint(); };
     slider.onDragEnd = [this] { repaint(); notifyUserChange(); };
@@ -75,36 +146,18 @@ Knob::~Knob()
 
 juce::Rectangle<int> Knob::getTextArea() const
 {
-    auto bounds = getLocalBounds();
-    return placement == LabelPlacement::below ? bounds.removeFromBottom (textRowHeight)
-                                              : bounds.withTrimmedRight (bounds.getHeight() + textGap);
+    return knobTextArea (getLocalBounds(), placement == LabelPlacement::below);
 }
 
 void Knob::resized()
 {
-    auto bounds = getLocalBounds();
-
-    if (placement == LabelPlacement::below)
-    {
-        bounds.removeFromBottom (textRowHeight + textGap);
-        const int size = juce::jmin (bounds.getWidth(), bounds.getHeight());
-        slider.setBounds (bounds.withSizeKeepingCentre (size, size));
-    }
-    else
-    {
-        slider.setBounds (bounds.removeFromRight (bounds.getHeight()));
-    }
+    layoutKnob (slider, getLocalBounds(), placement == LabelPlacement::below);
 }
 
 void Knob::paint (juce::Graphics& g)
 {
     const bool showValue = pointedAt || slider.isMouseButtonDown();
-    const auto justification = placement == LabelPlacement::below ? juce::Justification::centred
-                                                                  : juce::Justification::centredRight;
-
-    g.setColour (showValue ? theme::text : theme::textDim);
-    g.setFont (showValue ? theme::valueFont() : theme::labelFont());
-    g.drawText (showValue ? getValueText() : label, getTextArea(), justification, false);
+    paintKnobText (g, getTextArea(), showValue ? getValueText() : label, showValue, placement == LabelPlacement::below);
 }
 
 void Knob::mouseEnter (const juce::MouseEvent&)
@@ -149,45 +202,173 @@ SwitchControl::SwitchControl (juce::AudioProcessorValueTreeState& state, const c
     : ParamControl (state, id),
       placement (labelPlacement),
       button (accent),
-      attachment (parameter, button)
+      attachment (parameter, [this] (float value)
+                  {
+                      // The host moved the parameter: follow without reporting a user action.
+                      button.setToggleState (value > 0.5f, juce::dontSendNotification);
+                  })
 {
     button.setTitle (label);
+
+    button.onClick = [this]
+    {
+        attachment.setValueAsCompleteGesture (button.getToggleState() ? 1.0f : 0.0f);
+        notifyUserChange();
+    };
+
     addAndMakeVisible (button);
+    attachment.sendInitialUpdate();
 }
+
+namespace
+{
+PillLabel pillLabel (SwitchControl::LabelPlacement placement)
+{
+    return placement == SwitchControl::LabelPlacement::none ? PillLabel::none
+         : placement == SwitchControl::LabelPlacement::below ? PillLabel::below
+                                                             : PillLabel::right;
+}
+
+PillLabel pillLabel (LocalSwitch::LabelPlacement placement)
+{
+    return placement == LocalSwitch::LabelPlacement::none ? PillLabel::none : PillLabel::right;
+}
+} // namespace
 
 void SwitchControl::resized()
 {
-    auto bounds = getLocalBounds();
-
-    switch (placement)
-    {
-        case LabelPlacement::none:
-            button.setBounds (bounds);
-            break;
-
-        case LabelPlacement::below:
-            bounds.removeFromBottom (textRowHeight + textGap);
-            button.setBounds (bounds.withSizeKeepingCentre (pillWidth + 8, pillHeight + 8));
-            break;
-
-        case LabelPlacement::right:
-            button.setBounds (bounds.removeFromLeft (pillWidth + 4));
-            break;
-    }
+    layoutPill (button, getLocalBounds(), pillLabel (placement));
 }
 
 void SwitchControl::paint (juce::Graphics& g)
 {
-    if (placement == LabelPlacement::none)
-        return;
+    paintPillLabel (g, getLocalBounds(), label, pillLabel (placement));
+}
 
-    g.setColour (theme::textDim);
-    g.setFont (theme::labelFont());
+//==============================================================================
+LocalKnob::LocalKnob (const juce::String& id, const juce::String& labelToShow, float defaultPercent,
+                      juce::Colour accent, std::function<float()> getter, std::function<void (float)> setter)
+    : label (labelToShow),
+      get (std::move (getter)),
+      set (std::move (setter))
+{
+    setComponentID (id);
+    setTitle (label);
 
-    if (placement == LabelPlacement::below)
-        g.drawText (label, getLocalBounds().removeFromBottom (textRowHeight), juce::Justification::centred, false);
-    else
-        g.drawText (label, getLocalBounds().withTrimmedLeft (pillWidth + 12), juce::Justification::centredLeft, false);
+    styleKnob (slider, accent);
+    slider.setRange (0.0, 100.0);
+    slider.setDoubleClickReturnValue (true, (double) defaultPercent);
+    slider.setValue ((double) get(), juce::dontSendNotification);
+    slider.setTitle (label);
+
+    slider.onValueChange = [this]
+    {
+        set ((float) slider.getValue());
+        repaint();
+    };
+    slider.onDragStart = [this] { repaint(); };
+    slider.onDragEnd = [this] { repaint(); };
+
+    // The value replaces the label while the pointer is over the knob.
+    slider.addMouseListener (this, false);
+    addAndMakeVisible (slider);
+}
+
+LocalKnob::~LocalKnob()
+{
+    slider.removeMouseListener (this);
+}
+
+void LocalKnob::refresh()
+{
+    const auto now = (double) get();
+
+    if (! juce::exactlyEqual (slider.getValue(), now))
+    {
+        slider.setValue (now, juce::dontSendNotification);
+        repaint();
+    }
+}
+
+juce::String LocalKnob::getValueText() const
+{
+    return juce::String (juce::roundToInt (get())) + " %";
+}
+
+void LocalKnob::setValueFromUser (float percent)
+{
+    set (percent);
+    refresh();
+}
+
+void LocalKnob::resized()
+{
+    layoutKnob (slider, getLocalBounds(), true);
+}
+
+void LocalKnob::paint (juce::Graphics& g)
+{
+    const bool showValue = pointedAt || slider.isMouseButtonDown();
+    paintKnobText (g, knobTextArea (getLocalBounds(), true), showValue ? getValueText() : label, showValue, true);
+}
+
+void LocalKnob::mouseEnter (const juce::MouseEvent&)
+{
+    pointedAt = true;
+    repaint();
+}
+
+void LocalKnob::mouseExit (const juce::MouseEvent&)
+{
+    pointedAt = false;
+    repaint();
+}
+
+//==============================================================================
+LocalSwitch::LocalSwitch (const juce::String& id, const juce::String& labelToShow, juce::Colour accent,
+                          LabelPlacement labelPlacement, std::function<bool()> getter, std::function<void (bool)> setter)
+    : label (labelToShow),
+      placement (labelPlacement),
+      get (std::move (getter)),
+      set (std::move (setter)),
+      button (accent)
+{
+    setComponentID (id);
+    button.setTitle (label);
+    button.setToggleState (get(), juce::dontSendNotification);
+
+    button.onClick = [this]
+    {
+        set (button.getToggleState());
+        refresh(); // what was asked may not be what was granted
+    };
+
+    addAndMakeVisible (button);
+}
+
+void LocalSwitch::refresh()
+{
+    button.setToggleState (get(), juce::dontSendNotification);
+}
+
+bool LocalSwitch::isOn() const
+{
+    return button.getToggleState();
+}
+
+void LocalSwitch::click()
+{
+    button.setToggleState (! button.getToggleState(), juce::sendNotificationSync);
+}
+
+void LocalSwitch::resized()
+{
+    layoutPill (button, getLocalBounds(), pillLabel (placement));
+}
+
+void LocalSwitch::paint (juce::Graphics& g)
+{
+    paintPillLabel (g, getLocalBounds(), label, pillLabel (placement));
 }
 
 //==============================================================================

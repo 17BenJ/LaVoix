@@ -93,7 +93,66 @@ public:
 private:
     const LabelPlacement placement;
     PillButton button;
-    juce::ButtonParameterAttachment attachment;
+    juce::ParameterAttachment attachment;
+};
+
+//==============================================================================
+/** A knob for a setting kept with the project but hidden from the host, from
+    0 to 100 %. Looks and behaves as Knob. */
+class LocalKnob final : public juce::Component
+{
+public:
+    LocalKnob (const juce::String& componentID, const juce::String& label, float defaultPercent, juce::Colour accent,
+               std::function<float()> get, std::function<void (float)> set);
+    ~LocalKnob() override;
+
+    /** Follows the value when it changed elsewhere. */
+    void refresh();
+
+    /** The current value as shown to the user: "50 %". */
+    juce::String getValueText() const;
+
+    void setValueFromUser (float percent);
+
+    void paint (juce::Graphics& g) override;
+    void resized() override;
+    void mouseEnter (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+
+private:
+    const juce::String label;
+    const std::function<float()> get;
+    const std::function<void (float)> set;
+    juce::Slider slider;
+    bool pointedAt = false;
+};
+
+/** An on/off pill for such a setting. Looks and behaves as SwitchControl. */
+class LocalSwitch final : public juce::Component
+{
+public:
+    enum class LabelPlacement { none, right };
+
+    LocalSwitch (const juce::String& componentID, const juce::String& label, juce::Colour accent, LabelPlacement placement,
+                 std::function<bool()> get, std::function<void (bool)> set);
+
+    /** Follows the value when it changed elsewhere. */
+    void refresh();
+
+    bool isOn() const;
+
+    /** Switches over, as the user would with a click. */
+    void click();
+
+    void paint (juce::Graphics& g) override;
+    void resized() override;
+
+private:
+    const juce::String label;
+    const LabelPlacement placement;
+    const std::function<bool()> get;
+    const std::function<void (bool)> set;
+    PillButton button;
 };
 
 //==============================================================================

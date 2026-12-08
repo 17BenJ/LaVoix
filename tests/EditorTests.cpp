@@ -6,9 +6,10 @@
 #include "music/Scales.h"
 #include "params/ParamIDs.h"
 #include "support/Phrases.h"
+#include "support/Take.h"
 #include "ui/AutotunePanel.h"
+#include "ui/CleaningPanel.h"
 #include "ui/Controls.h"
-#include "ui/DeEsserPanel.h"
 #include "ui/MeterBar.h"
 #include "ui/ModuleCatalog.h"
 #include "ui/PitchTrace.h"
@@ -230,9 +231,78 @@ std::vector<float> allValues (LaVoixProcessor& processor)
 constexpr int custom = (int) scales::Type::custom;
 constexpr int fa_sharp = 6;
 
-// The three cleaners work, and their settings are the host's to move; the
-// window does not show them yet.
-const std::set<juce::String> notInTheWindowYet { ParamIDs::popAmount, ParamIDs::breathAmount, ParamIDs::mouthSens };
+using Cleaner = LaVoixProcessor::Cleaner;
+
+/** One line of the cleaning column, as the window must show it. */
+struct CleaningLine
+{
+    Cleaner cleaner;
+    const char* name;
+    const char* onID;
+    const char* listenID;
+    std::vector<const char*> knobs;
+};
+
+const std::vector<CleaningLine>& cleaningLines()
+{
+    static const std::vector<CleaningLine> lines {
+        { Cleaner::deEsser, "De-esser", "deessOn", "deessListen", { "deessAmount", "deessSoft" } },
+        { Cleaner::antiPop, "Anti-pop", "popOn", "popListen", { "popAmount" } },
+        { Cleaner::breaths, "Respirations", "breathOn", "breathListen", { "breathAmount", "breathSens" } },
+        { Cleaner::mouth, "Bouche", "mouthOn", "mouthListen", { "mouthSens" } },
+    };
+
+    return lines;
+}
+
+juce::String rowID (const CleaningLine& line)
+{
+    return "cleaner-" + juce::String ((int) line.cleaner);
+}
+
+/** True when a component with this ID is on show in the window. */
+bool shown (juce::Component& root, const juce::String& id)
+{
+    auto* component = findByID (root, id);
+    return component != nullptr && visibleWithin (root, *component);
+}
+
+/** The button the user clicks inside a switch, whatever the switch sets. */
+juce::Button& buttonOf (juce::Component& root, const juce::String& id)
+{
+    auto* button = widgetIn<juce::Button> (require<juce::Component> (root, id));
+    INFO ("interrupteur " << id);
+    REQUIRE (button != nullptr);
+    return *button;
+}
+
+void collectSliders (juce::Component& root, juce::Component& node, std::vector<juce::Slider*>& found)
+{
+    for (auto* child : node.getChildren())
+    {
+        if (auto* slider = dynamic_cast<juce::Slider*> (child))
+            if (visibleWithin (root, *slider))
+                found.push_back (slider);
+
+        collectSliders (root, *child, found);
+    }
+}
+
+/** A double click in the middle of a component. */
+void doubleClick (juce::Component& target)
+{
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const auto position = target.getLocalBounds().toFloat().getCentre();
+
+    target.mouseDoubleClick (juce::MouseEvent (source, position, juce::ModifierKeys::leftButtonModifier,
+                                               juce::MouseInputSource::defaultPressure,
+                                               juce::MouseInputSource::defaultOrientation,
+                                               juce::MouseInputSource::defaultRotation,
+                                               juce::MouseInputSource::defaultTiltX,
+                                               juce::MouseInputSource::defaultTiltY,
+                                               &target, &target, now, position, now, 2, false));
+}
 } // namespace
 
 //==============================================================================
@@ -242,24 +312,47 @@ TEST_CASE ("le catalogue couvre chaque paramètre exactement une fois", "[catalo
 
     const auto add = [&listed] (const ModuleDef& module)
     {
-        listed.insert (module.onParam);
+        // The switch of a cleaner other than the de-esser is not a parameter.
+        if (module.onParam != nullptr)
+            listed.insert (module.onParam);
 
         for (const char* id : module.controls)
             listed.insert (id);
     };
 
-    add (deEsserModule());
+    for (const auto& module : cleaningModules())
+        add (module);
+
     add (autotuneModule());
 
     for (const auto& module : effectModules())
         add (module);
 
-    CHECK (listed.size() + notInTheWindowYet.size() == ParamIDs::all.size());
+    CHECK (listed.size() == ParamIDs::all.size());
 
     for (const char* id : ParamIDs::all)
     {
         INFO ("paramètre " << id);
-        CHECK (listed.count (id) == (notInTheWindowYet.count (id) == 0 ? 1u : 0u));
+        CHECK (listed.count (id) == 1);
+    }
+}
+
+TEST_CASE ("quatre nettoyages, dans l'ordre de la chaîne", "[catalog]")
+{
+    REQUIRE (cleaningModules().size() == (size_t) LaVoixProcessor::numCleaners);
+
+    for (const auto& line : cleaningLines())
+    {
+        const auto& module = cleaningModules()[(size_t) line.cleaner];
+        INFO ("ligne " << line.name);
+        CHECK (juce::String (module.name) == juce::String (line.name));
+        CHECK_FALSE (module.controls.empty());
+
+        // Only the de-esser's switch is a parameter.
+        if (line.cleaner == Cleaner::deEsser)
+            CHECK (juce::String (module.onParam) == juce::String (ParamIDs::deessOn));
+        else
+            CHECK (module.onParam == nullptr);
     }
 }
 
@@ -280,7 +373,6 @@ TEST_CASE ("dix effets, dans l'ordre du document de conception", "[catalog]")
         CHECK_FALSE (effectModules()[i].controls.empty());
     }
 
-    CHECK (juce::String (deEsserModule().onParam) == juce::String (ParamIDs::deessOn));
     CHECK (juce::String (autotuneModule().onParam) == juce::String (ParamIDs::tuneOn));
 }
 
@@ -434,9 +526,10 @@ TEST_CASE ("à l'ouverture, chaque réglage affiché l'est une seule fois", "[ed
     const auto shown = visibleControlIDs (*editor);
 
     std::set<juce::String> expected { ParamIDs::inGain, ParamIDs::outGain,
-                                      deEsserModule().onParam, autotuneModule().onParam };
+                                      cleaningModules()[0].onParam, autotuneModule().onParam };
 
-    for (const char* id : deEsserModule().controls)
+    // The de-esser's line is the one chosen in a new plugin.
+    for (const char* id : cleaningModules()[0].controls)
         expected.insert (id);
 
     for (const char* id : autotuneModule().controls)
@@ -752,12 +845,21 @@ TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", 
     std::set<juce::String> checked;
     int withoutStandardWidget = 0;
 
-    for (int effect = 0; effect < numEffects; ++effect)
+    // Every effect in turn, then every line of the cleaning column.
+    for (int view = 0; view < numEffects + LaVoixProcessor::numCleaners - 1; ++view)
     {
+        const int effect = juce::jmin (view, numEffects - 1);
+        const int line = juce::jmax (0, view - (numEffects - 1));
         processor.setSelectedEffect (effect);
+        processor.setSelectedCleaner (line);
         const juce::String firstSetting (effectModules()[(size_t) effect].controls.front());
-        INFO ("effet " << effect << " : ses réglages doivent s'afficher");
-        REQUIRE (pumpUntil ([&] { return visibleControlIDs (*editor).count (firstSetting) == 1; }));
+        const juce::String firstCleaning (cleaningModules()[(size_t) line].controls.front());
+        INFO ("effet " << effect << ", ligne " << line << " : leurs réglages doivent s'afficher");
+        REQUIRE (pumpUntil ([&]
+        {
+            const auto ids = visibleControlIDs (*editor);
+            return ids.count (firstSetting) == 1 && ids.count (firstCleaning) == 1;
+        }));
 
         std::vector<ParamControl*> controls;
         collectControls (*editor, *editor, controls);
@@ -856,12 +958,11 @@ TEST_CASE ("chaque réglage affiché pilote son propre paramètre, et le suit", 
     juce::StringArray neverShown;
 
     for (const char* id : ParamIDs::all)
-        if (checked.count (id) == 0 && notInTheWindowYet.count (id) == 0)
+        if (checked.count (id) == 0)
             neverShown.add (id);
 
     INFO ("réglages jamais affichés : " << neverShown.joinIntoString (", "));
-    CHECK (neverShown.isEmpty());
-    CHECK (checked.size() + notInTheWindowYet.size() == ParamIDs::all.size());
+    CHECK (checked.size() == ParamIDs::all.size());
     CHECK (withoutStandardWidget == 1);
 }
 
@@ -1127,18 +1228,23 @@ struct HostEars final : juce::AudioProcessorListener
 TEST_CASE ("la barre du de-esser monte avec les sifflantes puis retombe", "[editor]")
 {
     Live live;
-    auto& panel = live.find<DeEsserPanel> ("deEsserPanel");
-    CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
+    auto& panel = live.find<CleaningPanel> ("cleaningPanel");
+    const auto bar = [&panel] { return panel.getShownReductionDb (Cleaner::deEsser); };
+    CHECK (juce::exactlyEqual (bar(), 0.0f));
 
     // 0.5 s of "a", then an "s" still going when the sound stops. The bar is
     // caught as it comes up: it starts back down at once, and how far it has
     // gone a moment later depends on the machine.
     testing::render (live.processor, firstSeconds (testing::phraseWithSibilant(), 0.68), 1, { 480 });
-    CHECK (pumpUntil ([&panel] { return panel.getShownReductionDb() > 3.0f; }));
-    CHECK (panel.getShownReductionDb() <= DeEsserPanel::fullScaleDb);
+    CHECK (pumpUntil ([&bar] { return bar() > 3.0f; }));
+    CHECK (bar() <= CleaningPanel::fullScaleDb);
+
+    // Nothing here for the three other lines.
+    for (const auto other : { Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth })
+        CHECK (juce::exactlyEqual (panel.getShownReductionDb (other), 0.0f));
 
     // The sound stops: the bar comes back down by itself.
-    CHECK (pumpUntil ([&panel] { return panel.getShownReductionDb() <= 0.0f; }));
+    CHECK (pumpUntil ([&bar] { return bar() <= 0.0f; }));
 }
 
 TEST_CASE ("de-esser éteint : la barre reste vide", "[editor]")
@@ -1148,37 +1254,91 @@ TEST_CASE ("de-esser éteint : la barre reste vide", "[editor]")
 
     live.play (firstSeconds (testing::phraseWithSibilant(), 0.68));
 
-    CHECK (juce::exactlyEqual (live.find<DeEsserPanel> ("deEsserPanel").getShownReductionDb(), 0.0f));
+    CHECK (juce::exactlyEqual (live.find<CleaningPanel> ("cleaningPanel").getShownReductionDb (Cleaner::deEsser), 0.0f));
 }
 
-TEST_CASE ("la barre de réduction monte d'un coup et retombe de 36 dB par seconde", "[editor]")
+TEST_CASE ("une barre de réduction monte d'un coup et retombe de 36 dB par seconde", "[editor]")
 {
     LaVoixProcessor processor;
     auto editor = openEditor (processor);
-    auto& panel = require<DeEsserPanel> (*editor, "deEsserPanel");
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
 
-    panel.showReduction (12.0f, 0.0f);
-    CHECK (panel.getShownReductionDb() == Approx (12.0f));
+    for (const auto cleaner : { Cleaner::deEsser, Cleaner::antiPop, Cleaner::breaths })
+    {
+        INFO ("ligne " << (int) cleaner);
+        const auto bar = [&panel, cleaner] { return panel.getShownReductionDb (cleaner); };
 
-    panel.showReduction (0.0f, 0.25f);
-    CHECK (panel.getShownReductionDb() == Approx (3.0f));
+        panel.showReduction (cleaner, 12.0f, 0.0f);
+        CHECK (bar() == Approx (12.0f));
 
-    panel.showReduction (5.0f, 0.01f); // a new sibilant: up at once
-    CHECK (panel.getShownReductionDb() == Approx (5.0f));
+        // Each line has its own bar.
+        for (const auto other : { Cleaner::deEsser, Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth })
+            if (other != cleaner)
+                CHECK (juce::exactlyEqual (panel.getShownReductionDb (other), 0.0f));
 
-    panel.showReduction (0.0f, -1.0f); // a clock that went backwards: no rise
-    CHECK (panel.getShownReductionDb() == Approx (5.0f));
+        panel.showReduction (cleaner, 0.0f, 0.25f);
+        CHECK (bar() == Approx (3.0f));
 
-    panel.showReduction (0.0f, 10.0f);
-    CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
+        panel.showReduction (cleaner, 5.0f, 0.01f); // something new to remove: up at once
+        CHECK (bar() == Approx (5.0f));
 
-    // Never beyond the scale, whatever comes in.
-    panel.showReduction (40.0f, 0.0f);
-    CHECK (panel.getShownReductionDb() == Approx (DeEsserPanel::fullScaleDb));
-    panel.showReduction (std::numeric_limits<float>::quiet_NaN(), 1.0f);
-    CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
-    panel.showReduction (-3.0f, 0.0f);
-    CHECK (juce::exactlyEqual (panel.getShownReductionDb(), 0.0f));
+        panel.showReduction (cleaner, 0.0f, -1.0f); // a clock that went backwards: no rise
+        CHECK (bar() == Approx (5.0f));
+
+        panel.showReduction (cleaner, 0.0f, 10.0f);
+        CHECK (juce::exactlyEqual (bar(), 0.0f));
+
+        // Never beyond the scale, whatever comes in.
+        panel.showReduction (cleaner, 40.0f, 0.0f);
+        CHECK (bar() == Approx (CleaningPanel::fullScaleDb));
+        panel.showReduction (cleaner, std::numeric_limits<float>::quiet_NaN(), 1.0f);
+        CHECK (juce::exactlyEqual (bar(), 0.0f));
+        panel.showReduction (cleaner, -3.0f, 0.0f);
+        CHECK (juce::exactlyEqual (bar(), 0.0f));
+    }
+}
+
+TEST_CASE ("le point de la bouche s'allume sur un clic effacé et s'éteint 150 ms après", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
+    const auto lit = [&panel] { return panel.getShownReductionDb (Cleaner::mouth) > 0.0f; };
+
+    CHECK_FALSE (lit());
+
+    panel.showReduction (Cleaner::mouth, 1.0f, 0.0f);
+    CHECK (panel.getShownReductionDb (Cleaner::mouth) == Approx (CleaningPanel::fullScaleDb));
+
+    panel.showReduction (Cleaner::mouth, 0.0f, 0.10f);
+    CHECK (lit());
+    panel.showReduction (Cleaner::mouth, 0.0f, 0.04f);
+    CHECK (lit());
+    panel.showReduction (Cleaner::mouth, 0.0f, 0.02f); // 160 ms after the click
+    CHECK_FALSE (lit());
+
+    // A second click while the dot is lit starts the 150 ms again.
+    panel.showReduction (Cleaner::mouth, 1.0f, 0.0f);
+    panel.showReduction (Cleaner::mouth, 1.0f, 0.10f);
+    panel.showReduction (Cleaner::mouth, 0.0f, 0.10f);
+    CHECK (lit());
+    panel.showReduction (Cleaner::mouth, 0.0f, 0.06f);
+    CHECK_FALSE (lit());
+
+    // Nothing odd lights it or keeps it lit.
+    panel.showReduction (Cleaner::mouth, std::numeric_limits<float>::quiet_NaN(), 0.0f);
+    CHECK_FALSE (lit());
+    panel.showReduction (Cleaner::mouth, 1.0f, 0.0f);
+    panel.showReduction (Cleaner::mouth, 0.0f, -5.0f); // a clock that went backwards
+    CHECK (lit());
+    panel.showReduction (Cleaner::mouth, 0.0f, std::numeric_limits<float>::quiet_NaN());
+    CHECK (lit());
+    panel.showReduction (Cleaner::mouth, 0.0f, 1.0f);
+    CHECK_FALSE (lit());
+
+    // The three bars are not the dot's business.
+    for (const auto other : { Cleaner::deEsser, Cleaner::antiPop, Cleaner::breaths })
+        CHECK (juce::exactlyEqual (panel.getShownReductionDb (other), 0.0f));
 }
 
 TEST_CASE ("le clavier montre la note chantée et la note visée", "[editor]")
@@ -1581,4 +1741,445 @@ TEST_CASE ("modifier les notes personnalisées prévient l'hôte que le projet a
     CHECK (host.stateChanges == before);
 
     processor.removeListener (&host);
+}
+
+//==============================================================================
+// Stage 3: the cleaning column.
+
+TEST_CASE ("la colonne Nettoyage : quatre lignes dans l'ordre, chacune avec son interrupteur", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
+
+    CHECK (panel.getTitle() == utf8 ("Nettoyage"));
+    CHECK (findByID (*editor, "deEsserPanel") == nullptr);
+
+    int lastBottom = 0;
+
+    for (const auto& line : cleaningLines())
+    {
+        INFO ("ligne " << line.name);
+        auto& row = require<juce::Component> (panel, rowID (line));
+
+        CHECK (row.getTitle() == utf8 (line.name));
+        CHECK (visibleWithin (*editor, row));
+        CHECK (row.getParentComponent() == &panel);
+        CHECK (panel.getLocalBounds().contains (row.getBounds()));
+        CHECK (row.getY() >= lastBottom);
+        lastBottom = row.getBottom();
+
+        // Its switch sits on the line, and shows the cleaner as it is: on.
+        auto& power = require<juce::Component> (row, line.onID);
+        CHECK (visibleWithin (*editor, power));
+        CHECK (row.getLocalBounds().contains (power.getBounds()));
+        CHECK (buttonOf (row, line.onID).getToggleState());
+    }
+}
+
+TEST_CASE ("un clic sur une ligne du nettoyage affiche ses réglages et son Écoute, rien de plus", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
+
+    // The last line first: the first one is already chosen in a new plugin.
+    for (const int index : { 3, 1, 2, 0, 2 })
+    {
+        const auto& chosen = cleaningLines()[(size_t) index];
+        INFO ("ligne " << chosen.name);
+
+        auto& row = require<juce::Component> (panel, rowID (chosen));
+        click (row, { 12.0f, row.getHeight() * 0.5f });
+        CHECK (processor.getSelectedCleaner() == index);
+
+        for (const auto& line : cleaningLines())
+        {
+            const bool expected = line.cleaner == chosen.cleaner;
+
+            for (const char* knob : line.knobs)
+            {
+                INFO ("bouton " << knob);
+                CHECK (shown (panel, knob) == expected);
+            }
+
+            INFO ("Écoute " << line.listenID);
+            CHECK (shown (panel, line.listenID) == expected);
+
+            // The four switches stay on show, whatever the line.
+            CHECK (shown (panel, line.onID));
+        }
+
+        // Never more than two knobs in the column.
+        std::vector<juce::Slider*> knobs;
+        collectSliders (*editor, panel, knobs);
+        CHECK (knobs.size() == chosen.knobs.size());
+        CHECK (knobs.size() <= 2);
+
+        // All of it inside the column, and no two settings on top of each other.
+        std::vector<juce::Rectangle<int>> places;
+
+        for (const char* knob : chosen.knobs)
+            places.push_back (panel.getLocalArea (&require<juce::Component> (panel, knob),
+                                                  require<juce::Component> (panel, knob).getLocalBounds()));
+
+        places.push_back (panel.getLocalArea (&require<juce::Component> (panel, chosen.listenID),
+                                              require<juce::Component> (panel, chosen.listenID).getLocalBounds()));
+
+        for (size_t i = 0; i < places.size(); ++i)
+        {
+            CHECK_FALSE (places[i].isEmpty());
+            CHECK (panel.getLocalBounds().contains (places[i]));
+            CHECK (places[i].getY() >= require<juce::Component> (panel, rowID (cleaningLines()[3])).getBottom());
+
+            for (size_t j = i + 1; j < places.size(); ++j)
+                CHECK_FALSE (places[i].intersects (places[j]));
+        }
+    }
+}
+
+TEST_CASE ("la ligne choisie du nettoyage est retenue, et une fenêtre rouverte la retrouve", "[editor]")
+{
+    LaVoixProcessor processor;
+
+    {
+        auto editor = openEditor (processor);
+        auto& row = require<juce::Component> (*editor, "cleaner-2");
+        click (row, { 12.0f, row.getHeight() * 0.5f });
+        CHECK (processor.getSelectedCleaner() == 2);
+    }
+
+    auto editor = openEditor (processor);
+    CHECK (shown (*editor, "breathSens"));
+    CHECK_FALSE (shown (*editor, ParamIDs::deessAmount));
+
+    // A project loaded while the window is open: the window follows.
+    processor.setSelectedCleaner (3);
+    pump();
+    CHECK (shown (*editor, ParamIDs::mouthSens));
+    CHECK_FALSE (shown (*editor, "breathSens"));
+}
+
+TEST_CASE ("les interrupteurs du nettoyage commandent et suivent leurs modules", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
+
+    for (const auto& line : cleaningLines())
+    {
+        INFO ("ligne " << line.name);
+        auto& button = buttonOf (panel, line.onID);
+        REQUIRE (processor.isCleanerOn (line.cleaner));
+        REQUIRE (button.getToggleState());
+
+        // The user switches it off: a click on the switch is not a click on the line.
+        const int lineBefore = processor.getSelectedCleaner();
+        button.triggerClick();
+        pump();
+        CHECK_FALSE (processor.isCleanerOn (line.cleaner));
+        CHECK_FALSE (button.getToggleState());
+        CHECK (processor.getSelectedCleaner() == lineBefore);
+
+        // The other three have not moved.
+        for (const auto& other : cleaningLines())
+            if (other.cleaner != line.cleaner)
+                CHECK (processor.isCleanerOn (other.cleaner));
+
+        // Switched back on from elsewhere (a project being loaded): the switch follows.
+        processor.setCleanerOn (line.cleaner, true);
+        pump();
+        CHECK (button.getToggleState());
+    }
+}
+
+TEST_CASE ("une ligne de nettoyage éteinte garde ses réglages, atténués", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
+
+    for (const auto& line : cleaningLines())
+    {
+        INFO ("ligne " << line.name);
+        processor.setSelectedCleaner ((int) line.cleaner);
+        pump();
+
+        std::vector<juce::Component*> settings { &require<juce::Component> (panel, line.listenID) };
+
+        for (const char* knob : line.knobs)
+            settings.push_back (&require<juce::Component> (panel, knob));
+
+        for (auto* setting : settings)
+            CHECK (setting->getAlpha() == Approx (1.0f));
+
+        processor.setCleanerOn (line.cleaner, false);
+        pump();
+
+        for (auto* setting : settings)
+        {
+            CHECK (visibleWithin (*editor, *setting));
+            CHECK (setting->getAlpha() == Approx (theme::offAlpha).margin (0.01));
+        }
+
+        // Another line, switched on, is shown plainly; back on this one, faint again.
+        const auto& next = cleaningLines()[((size_t) line.cleaner + 1) % cleaningLines().size()];
+        processor.setSelectedCleaner ((int) next.cleaner);
+        pump();
+        CHECK (require<juce::Component> (panel, next.listenID).getAlpha() == Approx (1.0f));
+
+        processor.setSelectedCleaner ((int) line.cleaner);
+        pump();
+        CHECK (settings.front()->getAlpha() == Approx (theme::offAlpha).margin (0.01));
+
+        processor.setCleanerOn (line.cleaner, true);
+        pump();
+
+        for (auto* setting : settings)
+            CHECK (setting->getAlpha() == Approx (1.0f));
+    }
+}
+
+TEST_CASE ("la Sensibilité des respirations se règle dans la fenêtre", "[editor]")
+{
+    LaVoixProcessor processor;
+    processor.setSelectedCleaner ((int) Cleaner::breaths);
+    auto editor = openEditor (processor);
+
+    auto& knob = require<LocalKnob> (*editor, "breathSens");
+    auto* slider = widgetIn<juce::Slider> (knob);
+    REQUIRE (slider != nullptr);
+
+    CHECK (knob.getTitle() == utf8 ("Sensibilité"));
+    CHECK (slider->getMinimum() == Approx (0.0));
+    CHECK (slider->getMaximum() == Approx (100.0));
+    CHECK (slider->getValue() == Approx (50.0));
+    CHECK (knob.getValueText() == juce::String ("50 %"));
+
+    HostEars host;
+    processor.addListener (&host);
+
+    // The user turns the knob.
+    slider->setValue (73.0, juce::sendNotificationSync);
+    CHECK (processor.getBreathSensitivity() == Approx (73.0f));
+    CHECK (knob.getValueText() == juce::String ("73 %"));
+    CHECK (host.stateChanges == 1);
+
+    // Pointed at, the knob shows its value in place of its name.
+    const auto named = knob.createComponentSnapshot (knob.getLocalBounds(), true, 1.0f);
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const juce::MouseEvent over (source, { 4.0f, 4.0f }, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &knob, &knob, now, { 4.0f, 4.0f }, now, 0, false);
+    knob.mouseEnter (over);
+    const auto valued = knob.createComponentSnapshot (knob.getLocalBounds(), true, 1.0f);
+    knob.mouseExit (over);
+    const auto namedAgain = knob.createComponentSnapshot (knob.getLocalBounds(), true, 1.0f);
+
+    const auto same = [] (const juce::Image& a, const juce::Image& b)
+    {
+        for (int y = 0; y < a.getHeight(); ++y)
+            for (int x = 0; x < a.getWidth(); ++x)
+                if (a.getPixelAt (x, y) != b.getPixelAt (x, y))
+                    return false;
+
+        return true;
+    };
+
+    CHECK_FALSE (same (named, valued));
+    CHECK (same (named, namedAgain));
+
+    // Changed elsewhere (a project being loaded): the knob follows, and tells nobody.
+    processor.setBreathSensitivity (20.0f);
+    const int toldBefore = host.stateChanges;
+    pump();
+    CHECK (slider->getValue() == Approx (20.0));
+    CHECK (knob.getValueText() == juce::String ("20 %"));
+    CHECK (processor.getBreathSensitivity() == Approx (20.0f));
+    CHECK (host.stateChanges == toldBefore);
+
+    // A double click: back to 50.
+    doubleClick (*slider);
+    CHECK (processor.getBreathSensitivity() == Approx (50.0f));
+    CHECK (slider->getValue() == Approx (50.0));
+
+    knob.setValueFromUser (88.0f);
+    CHECK (processor.getBreathSensitivity() == Approx (88.0f));
+    CHECK (slider->getValue() == Approx (88.0));
+
+    // Whole percents, as the other knobs show them.
+    knob.setValueFromUser (12.6f);
+    CHECK (knob.getValueText() == juce::String ("13 %"));
+
+    processor.removeListener (&host);
+}
+
+TEST_CASE ("Écoute dans le nettoyage : en allumer une éteint les autres", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
+
+    const auto listening = [&processor]
+    {
+        int mask = 0;
+
+        for (const auto& line : cleaningLines())
+            mask |= processor.isCleanerListening (line.cleaner) ? 1 << (int) line.cleaner : 0;
+
+        return mask;
+    };
+
+    REQUIRE (listening() == 0);
+
+    // The de-esser's last: it is a parameter, the three others are not.
+    for (const int index : { 1, 2, 3, 0, 2, 0 })
+    {
+        const auto& line = cleaningLines()[(size_t) index];
+        INFO ("ligne " << line.name);
+
+        auto& row = require<juce::Component> (panel, rowID (line));
+        click (row, { 12.0f, row.getHeight() * 0.5f });
+
+        // Choosing a line leaves Écoute as it was.
+        const int before = listening();
+        CHECK (before != 1 << index);
+
+        auto& button = buttonOf (panel, line.listenID);
+        CHECK_FALSE (button.getToggleState());
+        button.triggerClick();
+        pump();
+
+        CHECK (listening() == 1 << index);
+        CHECK (button.getToggleState());
+        CHECK (valueOf (processor, ParamIDs::deessListen) == Approx (index == 0 ? 1.0f : 0.0f));
+    }
+
+    // Switched off by hand: nothing listens any more, and nothing else comes on.
+    auto& deEsserListen = buttonOf (panel, "deessListen");
+    deEsserListen.triggerClick();
+    pump();
+    CHECK (listening() == 0);
+
+    // Another Écoute switched on from elsewhere: the switches follow.
+    processor.setCleanerListening (Cleaner::antiPop, true);
+    processor.setSelectedCleaner ((int) Cleaner::antiPop);
+    pump();
+    CHECK (buttonOf (panel, "popListen").getToggleState());
+    CHECK_FALSE (deEsserListen.getToggleState());
+
+    // The host's automation of the de-esser's Écoute stays what it was at
+    // stage 2: it switches nothing else.
+    setValue (processor, ParamIDs::deessListen, 1.0f);
+    pump();
+    CHECK (processor.isCleanerListening (Cleaner::antiPop));
+    CHECK (processor.isCleanerListening (Cleaner::deEsser));
+}
+
+TEST_CASE ("une ligne en Écoute se voit, même quand une autre ligne est choisie", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& row = require<juce::Component> (*editor, "cleaner-3");
+    REQUIRE (processor.getSelectedCleaner() == 0);
+
+    CHECK (pixelsOf (row, theme::warning) == 0);
+
+    processor.setCleanerListening (Cleaner::mouth, true);
+    pump();
+    CHECK (pixelsOf (row, theme::warning) > 20);
+
+    processor.setCleanerListening (Cleaner::mouth, false);
+    pump();
+    CHECK (pixelsOf (row, theme::warning) == 0);
+}
+
+TEST_CASE ("les témoins du nettoyage suivent ce que les modules retirent", "[editor]")
+{
+    Live live;
+    setValue (live.processor, ParamIDs::popAmount, 100.0f);
+    setValue (live.processor, ParamIDs::breathAmount, 100.0f);
+
+    auto& panel = live.find<CleaningPanel> ("cleaningPanel");
+    const auto take = testing::makeTake();
+    int played = 0;
+
+    // Plays the take up to this instant, without leaving the window the time to move.
+    const auto playUntil = [&] (double seconds)
+    {
+        const int end = (int) (seconds * 48000.0) / 480 * 480;
+        juce::AudioBuffer<float> part (const_cast<float* const*> (take.sound.getArrayOfReadPointers()), 1, played, end - played);
+        testing::render (live.processor, part, 1, { 480 });
+        played = end;
+    };
+
+    const auto shownFor = [&panel] (Cleaner cleaner) { return panel.getShownReductionDb (cleaner); };
+
+    // The pop, before the first note: the anti-pop's bar, and no other but the de-esser's.
+    playUntil (testing::Take::popAt + 0.25);
+    CHECK (pumpUntil ([&] { return shownFor (Cleaner::antiPop) > 3.0f; }));
+    CHECK (juce::exactlyEqual (shownFor (Cleaner::breaths), 0.0f));
+    CHECK (juce::exactlyEqual (shownFor (Cleaner::mouth), 0.0f));
+    CHECK (pumpUntil ([&] { return shownFor (Cleaner::antiPop) <= 0.0f; }));
+
+    // The phrase: no breath in it, no click.
+    playUntil (testing::Take::breathAt);
+    pump();
+    CHECK (juce::exactlyEqual (shownFor (Cleaner::breaths), 0.0f));
+    CHECK (juce::exactlyEqual (shownFor (Cleaner::mouth), 0.0f));
+
+    // The breath.
+    playUntil (testing::Take::breathAt + testing::Take::breathLength + 0.1);
+    CHECK (pumpUntil ([&] { return shownFor (Cleaner::breaths) > 3.0f; }));
+    CHECK (juce::exactlyEqual (shownFor (Cleaner::mouth), 0.0f));
+    CHECK (pumpUntil ([&] { return shownFor (Cleaner::breaths) <= 0.0f; }));
+
+    // The click on the held note: the dot lights, then goes out.
+    playUntil (testing::Take::clickOnNoteAt + 0.25);
+    CHECK (pumpUntil ([&] { return shownFor (Cleaner::mouth) > 0.0f; }));
+    CHECK (pumpUntil ([&] { return shownFor (Cleaner::mouth) <= 0.0f; }));
+}
+
+TEST_CASE ("nettoyages éteints : leurs témoins restent vides", "[editor]")
+{
+    Live live;
+
+    for (const auto cleaner : { Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth })
+        live.processor.setCleanerOn (cleaner, false);
+
+    live.play (testing::makeTake().sound);
+
+    auto& panel = live.find<CleaningPanel> ("cleaningPanel");
+
+    for (const auto cleaner : { Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth })
+        CHECK (juce::exactlyEqual (panel.getShownReductionDb (cleaner), 0.0f));
+}
+
+TEST_CASE ("la colonne Nettoyage se dessine, à toutes les tailles de fenêtre", "[editor]")
+{
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& panel = require<CleaningPanel> (*editor, "cleaningPanel");
+
+    for (const int width : { 720, 960, 1440 })
+    {
+        editor->setSize (width, width * 600 / 960);
+        pump();
+
+        for (const auto& line : cleaningLines())
+        {
+            INFO ("largeur " << width << ", ligne " << line.name);
+            processor.setSelectedCleaner ((int) line.cleaner);
+            pump();
+
+            // The column keeps its place: left of the autotune, above the effects.
+            const auto place = editor->getLocalArea (&panel, panel.getLocalBounds());
+            CHECK (place.getX() >= 0);
+            CHECK (place.getRight() <= editor->getLocalArea (&require<juce::Component> (*editor, "pitchTrace"), juce::Rectangle<int>()).getX());
+            CHECK (place.getBottom() <= editor->getHeight() * 6 / 10);
+
+            // Something of the accent colour is drawn: the title's mark and the switches.
+            CHECK (pixelsOf (panel, theme::cleaning) > 50);
+        }
+    }
 }

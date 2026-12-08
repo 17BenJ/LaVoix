@@ -31,7 +31,7 @@ void MeterBar::paint (juce::Graphics& g)
     // Green while comfortable, amber when close to the top, red at full scale.
     const auto colour = levelDb >= 0.0f ? theme::danger
                       : levelDb >= -6.0f ? theme::warning
-                                         : theme::deEsser;
+                                         : theme::cleaning;
 
     const auto inner = bounds.reduced (1.5f);
     g.setColour (colour);

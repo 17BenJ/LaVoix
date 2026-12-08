@@ -9,6 +9,7 @@
 #include "support/Noises.h"
 #include "support/Phrases.h"
 #include "support/Stage2Chain.h"
+#include "support/Take.h"
 #include "support/VoiceSynth.h"
 
 #include <catch2/catch_approx.hpp>
@@ -163,72 +164,6 @@ int firstBlockOver (LaVoixProcessor& processor, const juce::AudioBuffer<float>& 
 using Cleaner = LaVoixProcessor::Cleaner;
 constexpr Cleaner newCleaners[] = { Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth };
 const int latency = timing::pluginLatencySamples (sampleRate);
-
-void softenEdges (juce::AudioBuffer<float>& sound, double seconds = 0.01)
-{
-    const int length = at (seconds);
-    sound.applyGainRamp (0, length, 0.0f, 1.0f);
-    sound.applyGainRamp (sound.getNumSamples() - length, length, 1.0f, 0.0f);
-}
-
-void addRoom (juce::AudioBuffer<float>& sound, float levelDbfs, juce::int64 seed = 91)
-{
-    juce::Random random (seed);
-    const float gain = juce::Decibels::decibelsToGain (levelDbfs) * std::sqrt (3.0f); // uniform noise: RMS = peak / sqrt (3)
-
-    for (int i = 0; i < sound.getNumSamples(); ++i)
-        sound.addSample (0, i, gain * (2.0f * random.nextFloat() - 1.0f));
-}
-
-juce::AudioBuffer<float> quiet (double seconds)
-{
-    juce::AudioBuffer<float> sound (1, at (seconds));
-    sound.clear();
-    return sound;
-}
-
-/** A breath `belowDb` under a sung "a", as loud as the tests sing it. */
-juce::AudioBuffer<float> breathUnderTheVoice (double seconds, double belowDb = 20.0, juce::uint32 seed = 1)
-{
-    const auto voice = heldNote (57.0, 0.5);
-    auto breath = synthBreath (sampleRate, seconds, 0.25f, seed);
-    breath.applyGain (juce::Decibels::decibelsToGain ((float) (levelDb (voice.getReadPointer (0), voice.getNumSamples()) - belowDb
-                                                                 - levelDb (breath.getReadPointer (0), breath.getNumSamples()))));
-    return breath;
-}
-
-/** A take with everything the cleaners are for: the demonstration phrase
-    with a pop right before its first note, then a breath in a silence, a
-    held note with a click on it, and a click alone. All in a quiet room. */
-struct Take
-{
-    static constexpr double phraseAt = 0.30;
-    static constexpr double popAt = 0.34, popLength = 0.05; // the first note starts at 0.40
-    static constexpr double breathAt = 6.70, breathLength = 0.40;
-    static constexpr double noteAt = 7.50, noteLength = 0.80;
-    static constexpr double clickOnNoteAt = 7.90, clickAloneAt = 8.70, clickLength = 0.004;
-    static constexpr double length = 9.20;
-
-    juce::AudioBuffer<float> sound; // one channel; `length`, then the time for all of it to come out
-};
-
-Take makeTake()
-{
-    Take take;
-    take.sound = quiet (Take::length + 0.3);
-    mixIn (take.sound, demoPhrase(), Take::phraseAt, sampleRate);
-
-    auto note = heldNote (57.0, Take::noteLength);
-    softenEdges (note);
-    mixIn (take.sound, note, Take::noteAt, sampleRate);
-    addRoom (take.sound, -80.0f);
-
-    mixIn (take.sound, synthPop (sampleRate, Take::popLength, 40.0, 120.0, 0.5f), Take::popAt, sampleRate);
-    mixIn (take.sound, breathUnderTheVoice (Take::breathLength), Take::breathAt, sampleRate);
-    mixIn (take.sound, synthClick (sampleRate, Take::clickLength, 4500.0, 0.2f), Take::clickOnNoteAt, sampleRate);
-    mixIn (take.sound, synthClick (sampleRate, Take::clickLength, 3000.0, 0.2f, 2), Take::clickAloneAt, sampleRate);
-    return take;
-}
 
 /** The plugin as a host runs it, on one channel, the three cleaners as
     wanted and their Quantités all the way up. */

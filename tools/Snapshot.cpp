@@ -1,16 +1,17 @@
 // Renders the LaVoix window to a PNG file without a host, so that its look
 // can be checked (and shown on the download page) from a plain command line.
 //
-//   lavoix_snapshot <output.png> [effect index 0-9] [demo]
+//   lavoix_snapshot <output.png> [effect index 0-9] [demo] [line=0-3] [width=720-1440]
 //
 // "demo" switches a few modules on and sings a phrase to the plugin, so that
-// the picture shows it at work.
+// the picture shows it at work. "line" chooses the line of the cleaning
+// column, "width" the width of the window.
 
 #include "BuildInfo.h"
 #include "PluginProcessor.h"
 #include "params/ParamIDs.h"
 #include "support/Phrases.h"
-#include "ui/DeEsserPanel.h"
+#include "ui/CleaningPanel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -53,14 +54,14 @@ void applyDemoState (LaVoixProcessor& processor)
     }
 }
 
-DeEsserPanel* findDeEsser (juce::Component& parent)
+CleaningPanel* findCleaning (juce::Component& parent)
 {
     for (auto* child : parent.getChildren())
     {
-        if (auto* panel = dynamic_cast<DeEsserPanel*> (child))
+        if (auto* panel = dynamic_cast<CleaningPanel*> (child))
             return panel;
 
-        if (auto* panel = findDeEsser (*child))
+        if (auto* panel = findCleaning (*child))
             return panel;
     }
 
@@ -72,7 +73,7 @@ int main (int argc, char* argv[])
 {
     if (argc < 2)
     {
-        std::cerr << "usage: lavoix_snapshot <output.png> [effect index 0-9] [demo]\n";
+        std::cerr << "usage: lavoix_snapshot <output.png> [effect index 0-9] [demo] [line=0-3] [width=720-1440]\n";
         return 1;
     }
 
@@ -82,7 +83,19 @@ int main (int argc, char* argv[])
     if (argc >= 3)
         processor.setSelectedEffect (juce::String (argv[2]).getIntValue());
 
-    const bool demo = argc >= 4 && juce::String (argv[3]) == "demo";
+    bool demo = false;
+
+    for (int i = 3; i < argc; ++i)
+    {
+        const juce::String argument (argv[i]);
+
+        if (argument == "demo")
+            demo = true;
+        else if (argument.startsWith ("line="))
+            processor.setSelectedCleaner (argument.fromFirstOccurrenceOf ("=", false, false).getIntValue());
+        else if (argument.startsWith ("width="))
+            processor.setEditorWidth (argument.fromFirstOccurrenceOf ("=", false, false).getIntValue());
+    }
 
     if (demo)
         applyDemoState (processor);
@@ -90,14 +103,15 @@ int main (int argc, char* argv[])
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
 
     // Give the window's timer a moment to pick up meters and state: in the
-    // demo, until the de-esser shows what it has just done.
-    const auto* deEsser = findDeEsser (*editor);
+    // demo, until the de-esser's line shows what it has just done.
+    const auto* cleaning = findCleaning (*editor);
 
     for (int waited = 0; waited < 1000; waited += 10)
     {
         juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
 
-        if (demo && deEsser != nullptr ? deEsser->getShownReductionDb() > 0.0f : waited >= 140)
+        if (demo && cleaning != nullptr ? cleaning->getShownReductionDb (LaVoixProcessor::Cleaner::deEsser) > 0.0f
+                                        : waited >= 140)
             break;
     }
 

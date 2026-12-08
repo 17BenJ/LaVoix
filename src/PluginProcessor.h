@@ -105,6 +105,7 @@ public:
 
     /** What the breath control takes for a breath, 0 to 100. Saved with the
         project, not automatable. */
+    static constexpr float defaultBreathSensitivity = 50.0f;
     float getBreathSensitivity() const noexcept { return breathSensitivity.load(); }
     void setBreathSensitivity (float percent);
 
@@ -125,7 +126,6 @@ public:
 private:
     static constexpr int allNotes = 0xFFF;
     static constexpr int stateVersion = 2;
-    static constexpr float defaultBreathSensitivity = 50.0f;
     static constexpr int lastEffectIndex = 9;
     static constexpr double gainSmoothingSeconds = 0.02;
 

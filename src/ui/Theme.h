@@ -13,7 +13,7 @@ inline const juce::Colour border { 0xff2a2e36 };
 inline const juce::Colour text { 0xffe8eaed };
 inline const juce::Colour textDim { 0xff8b93a1 };
 
-inline const juce::Colour deEsser { 0xff2dd4bf };
+inline const juce::Colour cleaning { 0xff2dd4bf };
 inline const juce::Colour autotune { 0xff7c5cff };
 inline const juce::Colour effects { 0xffff8a3d };
 inline const juce::Colour warning { 0xfff5b942 };

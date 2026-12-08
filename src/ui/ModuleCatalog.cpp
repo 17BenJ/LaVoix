@@ -4,10 +4,16 @@
 
 using namespace ParamIDs;
 
-const ModuleDef& deEsserModule()
+const std::vector<ModuleDef>& cleaningModules()
 {
-    static const ModuleDef module { "De-esser", deessOn, { deessAmount, deessSoft, deessListen } };
-    return module;
+    static const std::vector<ModuleDef> modules {
+        { "De-esser", deessOn, { deessAmount, deessSoft, deessListen } },
+        { "Anti-pop", nullptr, { popAmount } },
+        { "Respirations", nullptr, { breathAmount } },
+        { "Bouche", nullptr, { mouthSens } },
+    };
+
+    return modules;
 }
 
 const ModuleDef& autotuneModule()

@@ -2,7 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "ui/AutotunePanel.h"
-#include "ui/DeEsserPanel.h"
+#include "ui/CleaningPanel.h"
 #include "ui/EffectsRack.h"
 #include "ui/HeaderBar.h"
 #include "ui/Theme.h"
@@ -30,7 +30,7 @@ private:
 
     juce::Component surface;
     HeaderBar header;
-    DeEsserPanel deEsser;
+    CleaningPanel cleaning;
     AutotunePanel autotune;
     EffectsRack effects;
 

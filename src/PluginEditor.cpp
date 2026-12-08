@@ -4,7 +4,7 @@ namespace
 {
 constexpr int headerHeight = 56;
 constexpr int middleHeight = 300;
-constexpr int deEsserWidth = 240;
+constexpr int cleaningWidth = 240;
 constexpr int gap = 6; // each panel is inset by this much inside its cell
 constexpr int refreshRateHz = 30;
 
@@ -19,14 +19,14 @@ LaVoixEditor::LaVoixEditor (LaVoixProcessor& ownerToUse)
     : juce::AudioProcessorEditor (ownerToUse),
       owner (ownerToUse),
       header (ownerToUse.getState()),
-      deEsser (ownerToUse),
+      cleaning (ownerToUse),
       autotune (ownerToUse),
       effects (ownerToUse)
 {
     setLookAndFeel (&lookAndFeel);
     setOpaque (true); // paint() fills the whole window
 
-    for (auto* component : std::initializer_list<juce::Component*> { &header, &deEsser, &autotune, &effects })
+    for (auto* component : std::initializer_list<juce::Component*> { &header, &cleaning, &autotune, &effects })
         surface.addAndMakeVisible (component);
 
     addAndMakeVisible (surface);
@@ -37,7 +37,7 @@ LaVoixEditor::LaVoixEditor (LaVoixProcessor& ownerToUse)
     header.setBounds (bounds.removeFromTop (headerHeight));
     bounds = bounds.reduced (gap, 0).withTrimmedBottom (gap);
     auto middle = bounds.removeFromTop (middleHeight);
-    deEsser.setBounds (middle.removeFromLeft (deEsserWidth).reduced (gap));
+    cleaning.setBounds (middle.removeFromLeft (cleaningWidth).reduced (gap));
     autotune.setBounds (middle.reduced (gap));
     effects.setBounds (bounds.reduced (gap));
 
@@ -80,7 +80,7 @@ void LaVoixEditor::resized()
 
 void LaVoixEditor::refresh()
 {
-    deEsser.refresh();
+    cleaning.refresh();
     autotune.refresh();
     effects.refresh();
 }
@@ -92,6 +92,6 @@ void LaVoixEditor::timerCallback()
     lastTickMs = now;
 
     header.setLevels (owner.getInputMeter().read(), owner.getOutputMeter().read(), elapsed);
-    deEsser.tick (elapsed);
+    cleaning.tick (elapsed);
     refresh();
 }

@@ -59,8 +59,8 @@ target_sources(LaVoix PRIVATE
     src/music/Scales.cpp
     src/params/ParameterLayout.cpp
     src/ui/AutotunePanel.cpp
+    src/ui/CleaningPanel.cpp
     src/ui/Controls.cpp
-    src/ui/DeEsserPanel.cpp
     src/ui/EffectsRack.cpp
     src/ui/HeaderBar.cpp
     src/ui/MeterBar.cpp
