@@ -4,14 +4,24 @@
 #include "PitchCorrector.h"
 #include "PitchHistory.h"
 #include "PitchShifter.h"
+#include "Timeline.h"
 #include "VoiceAnalyzer.h"
 #include "music/KeyDetector.h"
 #include "music/Scales.h"
 
+#include <array>
 #include <atomic>
+#include <vector>
 
 /** Everything the voice goes through, in order: the analysis that listens
-    to it, the de-esser, then the autotune.
+    to it, a wait, the de-esser, then the autotune.
+
+    The analysis hears the sound as it comes in. The sound itself then
+    waits getForesightSamples() before anything is done to it, so that what
+    works on it can know what comes next. The de-esser and the autotune
+    stand at the end of the wait and count time from there: they read the
+    analysis as it was when their sound came in, and the settings as they
+    were then. A knob turned now acts on the sound that comes in now.
 
     Whatever is switched on, the sound comes out getLatencySamples() late,
     and with everything switched off it comes out exactly as it went in. */
@@ -30,6 +40,8 @@ public:
             listening, and correct to the nearest semitone until it is sure. */
         bool scaleLocked = false;
         scales::Mask lockedMask = scales::allNotes;
+
+        bool operator== (const Settings& other) const noexcept;
     };
 
     SignalPath() = default;
@@ -46,6 +58,10 @@ public:
     void process (float* const* channels, int numChannels, int numSamples, const Settings& settings) noexcept;
 
     int getLatencySamples() const noexcept { return latency; }
+
+    /** How long the sound waits before the de-esser and the autotune: a
+        whole number of analysis frames. */
+    int getForesightSamples() const noexcept { return foresight; }
 
     //==========================================================================
     // For the window; any thread.
@@ -70,8 +86,32 @@ public:
 private:
     static constexpr double tuneFadeSeconds = 0.02;
 
+    /** A line of sound, or of anything else there is one of per sample,
+        that gives back what it was given `length` samples earlier. */
+    struct Wait
+    {
+        void prepare (int length, float fill = 0.0f);
+        void reset() noexcept;
+
+        float exchange (float newest) noexcept
+        {
+            if (line.empty())
+                return newest;
+
+            const float oldest = line[position];
+            line[position] = newest;
+            position = position + 1 == line.size() ? 0 : position + 1;
+            return oldest;
+        }
+
+        std::vector<float> line;
+        size_t position = 0;
+        float emptyValue = 0.0f;
+    };
+
     float cycleFound (bool voiced, float midiNote, float seconds) noexcept override;
-    void hearFrame() noexcept;
+    void apply (const Settings& settings) noexcept;
+    void hearFrame (const VoiceView& voice) noexcept;
     void forgetKey() noexcept;
     void publishKey (const KeyDetector::Estimate& estimate) noexcept;
     void chooseScale() noexcept;
@@ -79,18 +119,30 @@ private:
     double rate = 0.0;
     int channels = 0;
     int latency = 0;
+    int foresight = 0; // the wait before the de-esser and the autotune
+    int tail = 0;      // what is left to wait after them to make `latency`
+
+    // Input time: samples taken in since prepare() or reset().
+    std::int64_t clock = 0;
 
     VoiceAnalyzer analyzer;
+    std::array<Wait, PitchShifter::maxChannels> soundWait, tailWait;
+    Wait sibilanceWait, sibilantHzWait;
+    Timeline<Settings> settingsThen;
+    bool settingsKnown = false;
+
+    // At the end of the wait
     DeEsser deEsser;
     PitchShifter shifter;
     PitchCorrector corrector;
     KeyDetector keyDetector;
     PitchHistory history;
 
-    // Settings of the block being processed
+    // Settings of the sound being worked on
     PitchCorrector::Settings correction;
     bool tuneOn = true, locked = false;
     scales::Mask lockedMask = scales::allNotes;
+    float mixTarget = 1.0f;
 
     // Audio thread state
     std::int64_t framesHeard = 0;

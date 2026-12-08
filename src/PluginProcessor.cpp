@@ -72,6 +72,10 @@ void LaVoixProcessor::prepareToPlay (double sampleRate, int)
 
     inGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (inGainDb->load()));
     outGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (outGainDb->load()));
+
+    inputPeakThen.prepare (sampleRate, signalPath.getLatencySamples());
+    clock = 0;
+    outGainKnown = false;
 }
 
 void LaVoixProcessor::releaseResources()
@@ -98,6 +102,10 @@ void LaVoixProcessor::reset()
     signalPath.reset();
     inGain.setCurrentAndTargetValue (inGain.getTargetValue());
     outGain.setCurrentAndTargetValue (outGain.getTargetValue());
+
+    inputPeakThen.reset();
+    clock = 0;
+    outGainKnown = false;
 }
 
 void LaVoixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -140,8 +148,13 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
 
     applyGain (buffer, numChannels, inGain, bypassed ? 1.0f : juce::Decibels::decibelsToGain (inGainDb->load()));
 
+    // The input meter shows the sound when it comes out, like the output meter.
+    float inputPeak = 0.0f;
+
     for (int ch = 0; ch < numChannels; ++ch)
-        inputMeter.push (buffer.getReadPointer (ch), numSamples);
+        inputPeak = juce::jmax (inputPeak, buffer.getMagnitude (ch, 0, numSamples));
+
+    inputMeter.pushPeak (inputPeakThen.push (inputPeak, clock, numSamples));
 
     SignalPath::Settings settings;
     settings.deEsserOn = ! bypassed && voice.deEsserOn->load() > 0.5f;
@@ -159,10 +172,22 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
 
     signalPath.process (buffer.getArrayOfWritePointers(), numChannels, numSamples, settings);
 
-    applyGain (buffer, numChannels, outGain, bypassed ? 1.0f : juce::Decibels::decibelsToGain (outGainDb->load()));
+    // The output gain set now is for the sound that comes in now: what
+    // comes out now gets the gain of when it came in.
+    const float outGainNow = bypassed ? 1.0f : juce::Decibels::decibelsToGain (outGainDb->load());
+
+    if (outGainKnown)
+        outGainThen.set (clock, outGainNow);
+    else
+        outGainThen.reset (outGainNow);
+
+    outGainKnown = true;
+    applyGain (buffer, numChannels, outGain, outGainThen.at (clock - signalPath.getLatencySamples()));
 
     for (int ch = 0; ch < numChannels; ++ch)
         outputMeter.push (buffer.getReadPointer (ch), numSamples);
+
+    clock += numSamples;
 }
 
 void LaVoixProcessor::applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain, float target) noexcept

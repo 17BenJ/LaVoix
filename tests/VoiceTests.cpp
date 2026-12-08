@@ -242,7 +242,12 @@ TEST_CASE ("autotune allumé ou éteint en plein son : un fondu de 20 ms d'un so
 {
     // A flat note: corrected and left alone, two sounds that drift apart.
     const auto flat = held (57.0 - 0.35, 1.2);
-    const int switchBlock = at (0.6) / 480, switchAt = switchBlock * 480, fade = at (0.02);
+    const int switchBlock = at (0.6) / 480, fade = at (0.02);
+
+    // The switch reaches the autotune when the sound of that moment does,
+    // and the autotune's own 45 ms are behind it: it is heard this much later.
+    const int switchAt = switchBlock * 480 + timing::pluginLatencySamples (sampleRate)
+                       - timing::engineLatencySamples (sampleRate);
 
     Plugin on, off;
     on.lockOn (9, minorScale);
@@ -360,7 +365,7 @@ TEST_CASE ("le retard mesuré est le retard annoncé à l'hôte", "[voice]")
         Plugin plugin (rate);
         plugin.set (ParamIDs::deessOn, 0.0f);
         const int latency = plugin.processor.getLatencySamples();
-        REQUIRE (latency == timing::engineLatencySamples (rate));
+        REQUIRE (latency == timing::pluginLatencySamples (rate));
 
         const auto noise = dullNoise (0.5, rate, 4u);
         const auto noiseOut = plugin.play (noise);
@@ -513,10 +518,11 @@ TEST_CASE ("Verrou : la gamme entendue est recopiée dans les réglages", "[voic
 
         SECTION ("retour en Écoute : on repart de zéro")
         {
+            // Each change takes the 0.2 s of the wait to reach the listening.
             plugin.set (ParamIDs::tuneLock, 1.0f);
-            plugin.play (held (57.0, 0.1));
+            plugin.play (held (57.0, 0.3));
             plugin.set (ParamIDs::tuneLock, 0.0f);
-            plugin.play (held (57.0, 0.1));
+            plugin.play (held (57.0, 0.3));
 
             CHECK (plugin.key().confidence == KeyDetector::Confidence::none);
         }
@@ -794,11 +800,11 @@ TEST_CASE ("des réglages bousculés ne font pas de clic", "[voice]")
 TEST_CASE ("changement de fréquence d'échantillonnage et reset : rien ne reste de l'ancien son", "[voice]")
 {
     Plugin plugin (44100.0);
-    CHECK (plugin.processor.getLatencySamples() == 1985);
+    CHECK (plugin.processor.getLatencySamples() == 8820);
     plugin.play (held (57.0, 0.5, 44100.0));
 
     REQUIRE (prepare (plugin.processor, 1, 1, 96000.0, 512));
-    CHECK (plugin.processor.getLatencySamples() == 4320);
+    CHECK (plugin.processor.getLatencySamples() == 19200);
 
     juce::AudioBuffer<float> silence (1, at (0.5, 96000.0));
     silence.clear();
@@ -861,9 +867,12 @@ TEST_CASE ("un réglage illisible dans un état sauvegardé reprend sa valeur pa
 
 TEST_CASE ("la fenêtre reçoit cent points par seconde de la note chantée et corrigée", "[voice]")
 {
+    // The curve starts when the first sound reaches the autotune, at the
+    // end of the wait: one second of it takes a little more than a second.
     Plugin plugin;
     plugin.lockOn (9, minorScale);
-    plugin.play (held (57.0 - 0.35, 1.0));
+    const int wait = plugin.processor.getSignalPath().getForesightSamples();
+    plugin.play (held (57.0 - 0.35, 1.0 + wait / sampleRate));
 
     std::vector<PitchPoint> points (512);
     const int count = plugin.processor.getSignalPath().getPitchHistory().pull (points.data(), (int) points.size());
@@ -895,12 +904,16 @@ TEST_CASE ("la fenêtre reçoit cent points par seconde de la note chantée et c
     CHECK (path.getSungNote() == Approx (56.65f).margin (0.1));
     CHECK (path.getTargetNote() == Approx (57.0f));
 
+    // Autotune off. The switch reaches the autotune at the end of the wait…
     plugin.set (ParamIDs::tuneOn, 0.0f);
+    plugin.play (held (57.0 - 0.35, 0.2));
+    path.getPitchHistory().pull (points.data(), (int) points.size());
+
+    // …and from there the sung curve goes on, the corrected one stops.
     plugin.play (held (57.0 - 0.35, 0.3));
     CHECK (path.getSungNote() == Approx (56.65f).margin (0.1));
     CHECK (juce::exactlyEqual (path.getTargetNote(), -1.0f));
 
-    // Autotune off: the sung curve goes on, the corrected one stops.
     const int offCount = path.getPitchHistory().pull (points.data(), (int) points.size());
     int sungWhileOff = 0;
 

@@ -41,7 +41,7 @@ Glisse LaVoix sur la piste de voix et lance la lecture.
 - **Quantité** : dose la correction, de 0 % (rien) à 100 % (la correction entière).
 - Sur le clavier, un point montre la note chantée et un contour clair la note visée. En dessous, deux courbes : la note chantée (terne) et la note corrigée (en couleur).
 
-LaVoix retarde le son de 45 millièmes de seconde, le temps d'analyser la voix. Ableton compense ce retard tout seul : à la lecture et à l'export, la voix reste calée sur le reste du morceau.
+LaVoix retarde le son de 0,2 seconde : le temps d'écouter la voix avant d'agir dessus. Ableton compense ce retard tout seul : à la lecture et à l'export, la voix reste calée sur le reste du morceau, et une automation tombe au bon endroit. Une seule chose à savoir : quand tu tournes un bouton pendant la lecture, tu entends le changement 0,2 seconde plus tard.
 
 ## Télécharger
 
@@ -90,7 +90,11 @@ Pour savoir quelle version tu as : en haut de la fenêtre du plugin, à côté d
 
 ### Pendant l'enregistrement
 
-LaVoix est fait pour travailler une voix déjà enregistrée. Pour une prise, enregistre sur une piste sans LaVoix, ou retire-le de la piste le temps d'enregistrer : dans Ableton, un plugin simplement désactivé garde son retard. Ce retard de 45 millièmes de seconde, qu'Ableton compense tout seul à la lecture, s'entend dans le casque pendant qu'on chante.
+LaVoix est fait pour travailler une voix déjà enregistrée. Son retard de 0,2 seconde, qu'Ableton compense tout seul à la lecture, s'entend nettement dans le casque pendant qu'on chante. Pour une prise :
+
+- enregistre sur une piste sans LaVoix, ou retire-le de la piste le temps d'enregistrer — dans Ableton, un plugin simplement désactivé garde son retard ;
+- si ton retour casque reste en retard parce que LaVoix tourne sur d'autres pistes, gèle ces pistes le temps de la prise (clic droit sur la piste, « Geler la piste »), ou coche « Latence réduite à l'écoute » dans le menu Options ;
+- avec « Latence réduite à l'écoute », n'enregistre pas d'automation sur une piste armée : elle serait mal placée.
 
 ## Pour les curieux : fabriquer le plugin soi-même
 

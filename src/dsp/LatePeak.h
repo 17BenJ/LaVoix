@@ -19,7 +19,7 @@ public:
         delay = std::max (0, delaySamples);
         slotLength = std::max (1, (int) std::lround (sampleRate / 1000.0));
         // Enough slots to hold every instant from (now - delay) to now.
-        slots.assign ((size_t) (delay / slotLength + 3), {});
+        slots.assign ((size_t) (delay / slotLength + 3), Slot());
         reset();
     }
 

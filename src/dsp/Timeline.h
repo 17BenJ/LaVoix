@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 
 /** What a setting was worth at any recent input time.
@@ -36,7 +37,8 @@ public:
     {
         Entry& newest = entry (count - 1);
 
-        if (newest.value == value)
+        // (std::equal_to rather than ==, which compilers warn about for floats.)
+        if (std::equal_to<Value>() (newest.value, value))
             return;
 
         if (time <= newest.time)
@@ -71,6 +73,26 @@ public:
         }
 
         return entry (low).value;
+    }
+
+    /** When it next changes after `time`; the largest time there is when
+        it does not. */
+    std::int64_t nextChangeAfter (std::int64_t time) const noexcept
+    {
+        // The first entry after `time`, by halving; `count` when there is none.
+        int low = 0, high = count;
+
+        while (low < high)
+        {
+            const int middle = (low + high) / 2;
+
+            if (entry (middle).time <= time)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+
+        return low < count ? entry (low).time : std::numeric_limits<std::int64_t>::max();
     }
 
 private:

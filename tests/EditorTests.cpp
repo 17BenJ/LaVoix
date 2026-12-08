@@ -871,8 +871,9 @@ TEST_CASE ("les vumètres montent avec le son puis retombent", "[editor]")
     CHECK (input.getLevelDb() <= MeterBar::floorDb);
     CHECK (output.getLevelDb() <= MeterBar::floorDb);
 
-    // A tenth of a second: the sound takes the latency to come out.
-    juce::AudioBuffer<float> loud (2, 4800);
+    // Three tenths of a second: the sound takes the latency to come out,
+    // and the input bar waits for it.
+    juce::AudioBuffer<float> loud (2, 14400);
 
     for (int ch = 0; ch < 2; ++ch)
         juce::FloatVectorOperations::fill (loud.getWritePointer (ch), 0.5f, loud.getNumSamples());

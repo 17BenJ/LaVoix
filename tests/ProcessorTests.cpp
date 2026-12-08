@@ -49,7 +49,7 @@ TEST_CASE ("dispositions de bus refusées", "[processor]")
     CHECK_FALSE (processor.checkBusesLayoutSupported (makeLayout (2, 3)));
 }
 
-TEST_CASE ("latence déclarée à l'hôte : 45 ms", "[processor]")
+TEST_CASE ("latence déclarée à l'hôte : 200 ms", "[processor]")
 {
     for (const double sampleRate : { 44100.0, 48000.0, 96000.0, 192000.0 })
     {
@@ -57,13 +57,12 @@ TEST_CASE ("latence déclarée à l'hôte : 45 ms", "[processor]")
         REQUIRE (prepare (processor, 2, 2, sampleRate, 512));
 
         INFO ("fréquence " << sampleRate);
-        CHECK (processor.getLatencySamples() == (int) std::lround (0.045 * sampleRate));
+        CHECK (processor.getLatencySamples() == (int) std::lround (0.2 * sampleRate));
     }
 
-    // 44.1 kHz does not fall on a whole number of samples: rounded up.
     LaVoixProcessor processor;
     REQUIRE (prepare (processor, 2, 2, 44100.0, 512));
-    CHECK (processor.getLatencySamples() == 1985);
+    CHECK (processor.getLatencySamples() == 8820);
 }
 
 TEST_CASE ("modules éteints : l'entrée ressort retardée de la latence, bit pour bit", "[processor]")

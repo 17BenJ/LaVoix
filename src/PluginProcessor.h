@@ -1,7 +1,9 @@
 #pragma once
 
+#include "dsp/LatePeak.h"
 #include "dsp/LevelMeter.h"
 #include "dsp/SignalPath.h"
+#include "dsp/Timeline.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -115,6 +117,13 @@ private:
     std::atomic<float>* outGainDb = nullptr;
     SmoothedGain inGain, outGain;
     LevelMeter inputMeter, outputMeter;
+
+    // The sound comes out late: the output gain and the input meter wait
+    // for it, so that each acts or moves when its sound is heard.
+    std::int64_t clock = 0; // samples taken in since prepareToPlay() or reset()
+    Timeline<float> outGainThen;
+    bool outGainKnown = false;
+    LatePeak inputPeakThen;
 
     SignalPath signalPath;
 

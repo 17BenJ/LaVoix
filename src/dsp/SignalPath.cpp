@@ -29,15 +29,60 @@ KeyDetector::Estimate unpack (std::uint32_t word) noexcept
 }
 } // namespace
 
+bool SignalPath::Settings::operator== (const Settings& other) const noexcept
+{
+    return deEsserOn == other.deEsserOn && deEsserListen == other.deEsserListen
+        && juce::exactlyEqual (deEsserAmount, other.deEsserAmount)
+        && juce::exactlyEqual (deEsserSoftness, other.deEsserSoftness)
+        && tuneOn == other.tuneOn
+        && juce::exactlyEqual (tuneSpeed, other.tuneSpeed)
+        && juce::exactlyEqual (tuneHumanize, other.tuneHumanize)
+        && juce::exactlyEqual (tuneAmount, other.tuneAmount)
+        && scaleLocked == other.scaleLocked && lockedMask == other.lockedMask;
+}
+
+void SignalPath::Wait::prepare (int length, float fill)
+{
+    emptyValue = fill;
+    line.assign ((size_t) juce::jmax (0, length), fill);
+    position = 0;
+}
+
+void SignalPath::Wait::reset() noexcept
+{
+    std::fill (line.begin(), line.end(), emptyValue);
+    position = 0;
+}
+
 void SignalPath::prepare (double sampleRate, int numChannels)
 {
     rate = sampleRate;
     channels = juce::jlimit (1, PitchShifter::maxChannels, numChannels);
-    latency = timing::engineLatencySamples (rate);
+    latency = timing::pluginLatencySamples (rate);
 
     analyzer.prepare (rate);
     deEsser.prepare (rate, channels);
-    shifter.prepare (rate, channels, deEsser.getDelaySamples(), latency);
+
+    // The de-esser and the autotune take their 45 ms at the end. The wait
+    // before them is a whole number of analysis frames, so that the
+    // analysis of that long ago is exactly what they would have had; the
+    // few samples left over are waited after them.
+    const int engine = timing::engineLatencySamples (rate);
+    const int interval = analyzer.getFrameInterval();
+    const int frames = juce::jlimit (0, VoiceAnalyzer::maxViewFrames, (latency - engine) / interval);
+    foresight = frames * interval;
+    tail = juce::jmax (0, latency - engine - foresight);
+
+    for (auto& wait : soundWait)
+        wait.prepare (foresight);
+
+    for (auto& wait : tailWait)
+        wait.prepare (tail);
+
+    sibilanceWait.prepare (foresight);
+    sibilantHzWait.prepare (foresight, analyzer.getSibilantFrequencyHz());
+
+    shifter.prepare (rate, channels, deEsser.getDelaySamples(), engine);
     shifter.setListener (this);
 
     tuneFadeStep = (float) (1.0 / juce::jmax (1.0, tuneFadeSeconds * rate));
@@ -49,10 +94,22 @@ void SignalPath::prepare (double sampleRate, int numChannels)
 
 void SignalPath::reset() noexcept
 {
+    clock = 0;
+    settingsKnown = false;
+
     analyzer.reset();
     deEsser.reset();
     shifter.reset();
     corrector.reset();
+
+    for (auto& wait : soundWait)
+        wait.reset();
+
+    for (auto& wait : tailWait)
+        wait.reset();
+
+    sibilanceWait.reset();
+    sibilantHzWait.reset();
 
     framesHeard = 0;
     tuneMixSettled = false;
@@ -98,18 +155,10 @@ void SignalPath::chooseScale() noexcept
 }
 
 //==============================================================================
-void SignalPath::process (float* const* channelData, int numChannels, int numSamples, const Settings& settings) noexcept
+void SignalPath::apply (const Settings& settings) noexcept
 {
-    const int active = juce::jmin (numChannels, channels);
-
-    if (active <= 0)
-        return;
-
-    // Écoute starts from nothing each time it is asked to, and each time
-    // the lock is released.
-    const bool restart = restartRequested.exchange (false, std::memory_order_acquire);
-
-    if (restart || (locked && ! settings.scaleLocked))
+    // Écoute starts from nothing each time the lock is released.
+    if (locked && ! settings.scaleLocked)
         forgetKey();
 
     locked = settings.scaleLocked;
@@ -128,61 +177,108 @@ void SignalPath::process (float* const* channelData, int numChannels, int numSam
     correction.amount = settings.tuneAmount;
     chooseScale();
 
-    const float mixTarget = tuneOn ? 1.0f : 0.0f;
+    mixTarget = tuneOn ? 1.0f : 0.0f;
 
     if (! tuneMixSettled)
     {
         tuneMix = mixTarget;
         tuneMixSettled = true;
     }
+}
+
+void SignalPath::process (float* const* channelData, int numChannels, int numSamples, const Settings& settings) noexcept
+{
+    const int active = juce::jmin (numChannels, channels);
+
+    if (active <= 0)
+        return;
+
+    // The settings of this block belong to the sound that comes in now.
+    if (settingsKnown)
+        settingsThen.set (clock, settings);
+    else
+        settingsThen.reset (settings);
+
+    settingsKnown = true;
+
+    // Écoute also starts from nothing each time it is asked to.
+    if (restartRequested.exchange (false, std::memory_order_acquire))
+        forgetKey();
+
+    // What stands at the end of the wait works on the sound of `foresight`
+    // ago, with the settings and the analysis of that moment.
+    const VoiceView voice (analyzer, foresight);
+    std::int64_t then = clock - foresight;
+    std::int64_t nextChange = settingsThen.nextChangeAfter (then);
+    apply (settingsThen.at (then));
 
     float strongestReduction = 0.0f;
 
-    for (int i = 0; i < numSamples; ++i)
+    for (int i = 0; i < numSamples; ++i, ++clock, ++then)
     {
-        float in[PitchShifter::maxChannels] = {}, deEssed[PitchShifter::maxChannels] = {};
-        float shifted[PitchShifter::maxChannels] = {}, dry[PitchShifter::maxChannels] = {};
+        float in[PitchShifter::maxChannels] = {}, out[PitchShifter::maxChannels] = {};
         float mono = 0.0f;
 
         for (int ch = 0; ch < active; ++ch)
-        {
-            in[ch] = channelData[ch][i];
-            mono += in[ch];
-        }
+            mono += channelData[ch][i];
 
         analyzer.push (mono / (float) active);
 
-        if (analyzer.getFrameCount() != framesHeard)
+        // In goes the newest sound and what the analysis makes of it; out
+        // comes the sound of `foresight` ago.
+        for (int ch = 0; ch < active; ++ch)
+            in[ch] = soundWait[(size_t) ch].exchange (channelData[ch][i]);
+
+        const float sibilance = sibilanceWait.exchange (analyzer.getSibilance());
+        const float sibilantHz = sibilantHzWait.exchange (analyzer.getSibilantFrequencyHz());
+
+        // Nothing has come out of the wait yet: the rest has not begun.
+        if (then >= 0)
         {
-            framesHeard = analyzer.getFrameCount();
-            hearFrame();
+            if (then >= nextChange)
+            {
+                apply (settingsThen.at (then));
+                nextChange = settingsThen.nextChangeAfter (then);
+            }
+
+            float deEssed[PitchShifter::maxChannels] = {};
+            float shifted[PitchShifter::maxChannels] = {}, dry[PitchShifter::maxChannels] = {};
+
+            if (voice.getFrameCount() != framesHeard)
+            {
+                framesHeard = voice.getFrameCount();
+                hearFrame (voice);
+            }
+
+            deEsser.process (in, deEssed, active, sibilance, sibilantHz);
+            strongestReduction = juce::jmax (strongestReduction, deEsser.getReductionDb());
+
+            shifter.process (voice, deEssed, shifted, dry, active);
+
+            // Autotune on or off: a short fade from one sound to the other.
+            if (tuneMix < mixTarget)
+                tuneMix = juce::jmin (mixTarget, tuneMix + tuneFadeStep);
+            else if (tuneMix > mixTarget)
+                tuneMix = juce::jmax (mixTarget, tuneMix - tuneFadeStep);
+
+            for (int ch = 0; ch < active; ++ch)
+                out[ch] = tuneMix <= 0.0f ? dry[ch]
+                        : tuneMix >= 1.0f ? shifted[ch]
+                                          : dry[ch] + tuneMix * (shifted[ch] - dry[ch]);
+
+            if (--untilNextPoint <= 0)
+            {
+                untilNextPoint = pointInterval;
+
+                PitchPoint point;
+                point.sung = corrector.getSungNote();
+                point.corrected = tuneOn ? corrector.getCorrectedNote() : -1.0f;
+                history.push (point);
+            }
         }
-
-        deEsser.process (in, deEssed, active, analyzer.getSibilance(), analyzer.getSibilantFrequencyHz());
-        strongestReduction = juce::jmax (strongestReduction, deEsser.getReductionDb());
-
-        shifter.process (analyzer, deEssed, shifted, dry, active);
-
-        // Autotune on or off: a short fade from one sound to the other.
-        if (tuneMix < mixTarget)
-            tuneMix = juce::jmin (mixTarget, tuneMix + tuneFadeStep);
-        else if (tuneMix > mixTarget)
-            tuneMix = juce::jmax (mixTarget, tuneMix - tuneFadeStep);
 
         for (int ch = 0; ch < active; ++ch)
-            channelData[ch][i] = tuneMix <= 0.0f ? dry[ch]
-                               : tuneMix >= 1.0f ? shifted[ch]
-                                                 : dry[ch] + tuneMix * (shifted[ch] - dry[ch]);
-
-        if (--untilNextPoint <= 0)
-        {
-            untilNextPoint = pointInterval;
-
-            PitchPoint point;
-            point.sung = corrector.getSungNote();
-            point.corrected = tuneOn ? corrector.getCorrectedNote() : -1.0f;
-            history.push (point);
-        }
+            channelData[ch][i] = tailWait[(size_t) ch].exchange (out[ch]);
     }
 
     // For the window.
@@ -198,14 +294,14 @@ void SignalPath::process (float* const* channelData, int numChannels, int numSam
     lateGrains.store (shifter.getLateGrainCount(), std::memory_order_relaxed);
 }
 
-void SignalPath::hearFrame() noexcept
+void SignalPath::hearFrame (const VoiceView& voice) noexcept
 {
     if (locked)
         return; // the scale is chosen: nothing to learn
 
-    const auto frame = analyzer.getFrameAt (analyzer.getNewestFrameTime());
+    const auto frame = voice.getFrameAt (voice.getNewestFrameTime());
     const float note = frame.frequencyHz > 0.0f ? 69.0f + 12.0f * std::log2 (frame.frequencyHz / 440.0f) : 0.0f;
-    keyDetector.push (frame.voiced, note, frame.clarity, (float) (analyzer.getFrameInterval() / rate));
+    keyDetector.push (frame.voiced, note, frame.clarity, (float) (voice.getFrameInterval() / rate));
 
     const auto heard = keyDetector.getEstimate();
 

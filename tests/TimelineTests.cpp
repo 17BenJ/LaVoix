@@ -100,6 +100,23 @@ TEST_CASE ("deux changements au même instant : le dernier compte", "[timeline]"
     CHECK (line.at (100) == Pair { 9, true });
 }
 
+TEST_CASE ("un réglage daté dit quand il change ensuite", "[timeline]")
+{
+    Timeline<int> line;
+    line.reset (3);
+    CHECK (line.nextChangeAfter (longAgo) == farAhead);
+    CHECK (line.nextChangeAfter (0) == farAhead);
+
+    line.set (100, 4);
+    line.set (200, 5);
+    CHECK (line.nextChangeAfter (longAgo) == 100);
+    CHECK (line.nextChangeAfter (99) == 100);
+    CHECK (line.nextChangeAfter (100) == 200);
+    CHECK (line.nextChangeAfter (199) == 200);
+    CHECK (line.nextChangeAfter (200) == farAhead);
+    CHECK (line.nextChangeAfter (farAhead) == farAhead);
+}
+
 //==============================================================================
 namespace
 {

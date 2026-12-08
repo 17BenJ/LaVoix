@@ -520,9 +520,11 @@ int differences (const VoiceView& view, const Reference& reference, bool everyth
     {
         const std::int64_t now = reference.getNewestFrameTime();
 
-        if (reference.getFrameCount() > 0)
-            for (std::int64_t time = now - 12000; time <= now + 2000; time += 97)
-                count += sameFrame (view.getFrameAt (time), reference.getFrameAt (time)) ? 0 : 1;
+        // Before the first frame the newest time is far in the past: ask around 0.
+        const std::int64_t around = reference.getFrameCount() > 0 ? now : 0;
+
+        for (std::int64_t time = around - 12000; time <= around + 2000; time += 97)
+            count += sameFrame (view.getFrameAt (time), reference.getFrameAt (time)) ? 0 : 1;
 
         const std::int64_t newest = reference.getNewestDecimatedIndex();
 
@@ -534,7 +536,7 @@ int differences (const VoiceView& view, const Reference& reference, bool everyth
 }
 } // namespace
 
-TEST_CASE ("une vue retardée montre ce qu'aurait entendu une analyse nourrie plus tard", "[analyzer][view]")
+TEST_CASE ("une vue du passé montre l'analyse telle qu'elle était", "[analyzer][view]")
 {
     for (const double rate : { 44100.0, 48000.0, 96000.0 })
     {
@@ -542,19 +544,23 @@ TEST_CASE ("une vue retardée montre ce qu'aurait entendu une analyse nourrie pl
         const auto sound = voiceWithSilence (rate);
         const int length = sound.getNumSamples();
 
-        VoiceAnalyzer early, late;
-        early.prepare (rate);
-        late.prepare (rate);
+        // `past` hears the same sound, `delay` samples behind `present`.
+        VoiceAnalyzer present, past;
+        present.prepare (rate);
+        past.prepare (rate);
 
-        const int delay = 58 * early.getFrameInterval();
-        const VoiceView view (early, delay);
+        const int delay = 58 * present.getFrameInterval();
+        const VoiceView view (present, delay);
         int wrong = 0, voiced = 0;
 
-        for (int i = 0; i < length + delay; ++i)
+        for (int i = 0; i < length; ++i)
         {
-            early.push (i < length ? sound.getSample (0, i) : 0.0f);
-            late.push (i >= delay ? sound.getSample (0, i - delay) : 0.0f);
-            wrong += differences (view, late, i % 64 == 0);
+            present.push (sound.getSample (0, i));
+
+            if (i >= delay)
+                past.push (sound.getSample (0, i - delay));
+
+            wrong += differences (view, past, i % 64 == 0);
 
             if (i % 64 == 0 && view.getFrameAt (view.getNewestFrameTime()).voiced)
                 ++voiced;

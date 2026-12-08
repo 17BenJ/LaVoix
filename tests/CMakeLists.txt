@@ -6,6 +6,7 @@ FetchContent_MakeAvailable(Catch2)
 
 add_executable(lavoix_tests
     TestMain.cpp
+    CleaningTests.cpp
     DeEsserTests.cpp
     EditorTests.cpp
     KeyDetectorTests.cpp

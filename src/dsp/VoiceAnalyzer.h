@@ -3,6 +3,7 @@
 #include "Decimator.h"
 #include "PitchDetector.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -34,7 +35,7 @@ public:
     static constexpr float voicedClarity = 0.6f;
     static constexpr float voicedLevelDb = -60.0f;
 
-    /** How far back a VoiceView can look, in frames (half a second). */
+    /** How far back a VoiceView can go, in frames (half a second). */
     static constexpr int maxViewFrames = 192;
 
     void prepare (double sampleRate);
@@ -54,7 +55,7 @@ public:
     /** The input time at the centre of the newest frame; negative until
         there is one. A frame is about the 40 ms around its centre, so it
         appears a little more than 20 ms after that instant. */
-    std::int64_t getNewestFrameTime() const noexcept;
+    std::int64_t getNewestFrameTime() const noexcept { return newestFrameTime (frameCount); }
 
     /** Frames produced since prepare() or reset(). */
     std::int64_t getFrameCount() const noexcept { return frameCount; }
@@ -108,7 +109,7 @@ private:
     };
 
     // What can be asked for, and what is kept so that a VoiceView can still
-    // answer the same questions maxViewFrames later.
+    // answer as the analysis did maxViewFrames ago.
     static constexpr int visibleDecimated = 4096;
     static constexpr int visibleFrames = 64;
     static constexpr int frameMemory = 256; // a power of two, visibleFrames + maxViewFrames
@@ -116,11 +117,11 @@ private:
     static constexpr float defaultSibilantHz = 6500.0f;
 
     void analyseFrame() noexcept;
-    VoiceFrame describe (const float* samples, float previousHz) noexcept;
-    VoiceFrame frameAt (std::int64_t inputTime, int framesLater) const noexcept;
-    float decimatedAt (std::int64_t index, int decimatedLater) const noexcept;
+    VoiceFrame frameAt (std::int64_t inputTime, int framesAgo) const noexcept;
+    float decimatedAt (std::int64_t index, int decimatedAgo) const noexcept;
     void followSibilance (float sample) noexcept;
     std::int64_t frameTime (std::int64_t frameIndex) const noexcept;
+    std::int64_t newestFrameTime (std::int64_t count) const noexcept;
 
     double sampleRate = 0.0;
     std::int64_t sampleCount = 0;
@@ -141,7 +142,6 @@ private:
     int untilNextFrame = 0;
     std::vector<float> window;
     std::array<VoiceFrame, frameMemory> frames;
-    VoiceFrame silentFrame; // what a window of silence gives
     std::int64_t frameCount = 0;
 
     // Sibilance
@@ -157,30 +157,33 @@ private:
 };
 
 //==============================================================================
-/** The analysis as it would be had the same sound arrived `samplesLater`
-    later: same counts and times, contents taken that much earlier.
+/** The analysis as it was `samplesAgo` ago: what it had heard by then, and
+    nothing of what it has heard since.
 
-    Whoever works on a delayed copy of the voice reads the analysis through
-    this, and sees exactly what it would have seen with the voice arriving
-    late and nothing delayed. `samplesLater` is a whole number of frames, at
-    most VoiceAnalyzer::maxViewFrames. Made anew wherever it is needed: it
-    only holds on to the analyzer, which must have been prepared. */
+    The sound waits inside the plugin before it is worked on. Whoever works
+    on it at the end of the wait counts time from the moment the sound gets
+    there, `samplesAgo` behind the analyzer, and reads the analysis through
+    this: it sees exactly what it would see without the wait.
+
+    `samplesAgo` is a whole number of frames, at most
+    VoiceAnalyzer::maxViewFrames. Made anew wherever it is needed: it only
+    holds on to the analyzer, which must have been prepared. */
 class VoiceView
 {
 public:
-    VoiceView (const VoiceAnalyzer& analyzerToRead, int samplesLater = 0) noexcept; // implicit on purpose
+    VoiceView (const VoiceAnalyzer& analyzerToRead, int samplesAgo = 0) noexcept; // implicit on purpose
 
     int getFrameInterval() const noexcept { return analyzer.getFrameInterval(); }
-    std::int64_t getNewestFrameTime() const noexcept { return analyzer.getNewestFrameTime(); }
-    std::int64_t getFrameCount() const noexcept { return analyzer.getFrameCount(); }
-    VoiceFrame getFrameAt (std::int64_t inputTime) const noexcept { return analyzer.frameAt (inputTime, framesLater); }
+    std::int64_t getNewestFrameTime() const noexcept;
+    std::int64_t getFrameCount() const noexcept { return std::max ((std::int64_t) 0, analyzer.frameCount - framesAgo); }
+    VoiceFrame getFrameAt (std::int64_t inputTime) const noexcept { return analyzer.frameAt (inputTime, framesAgo); }
 
     int getDecimation() const noexcept { return analyzer.getDecimation(); }
-    std::int64_t getNewestDecimatedIndex() const noexcept { return analyzer.getNewestDecimatedIndex(); }
+    std::int64_t getNewestDecimatedIndex() const noexcept;
     int getDecimatedWait() const noexcept { return analyzer.getDecimatedWait(); }
-    float getDecimated (std::int64_t index) const noexcept { return analyzer.decimatedAt (index, decimatedLater); }
+    float getDecimated (std::int64_t index) const noexcept { return analyzer.decimatedAt (index, decimatedAgo); }
 
 private:
     const VoiceAnalyzer& analyzer;
-    int framesLater = 0, decimatedLater = 0;
+    int framesAgo = 0, decimatedAgo = 0;
 };

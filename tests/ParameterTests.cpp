@@ -422,9 +422,12 @@ TEST_CASE ("inGain +6 dB double presque l'amplitude", "[params]")
 
     const auto output = testing::render (processor, input, 2, { 512 });
 
-    // 200 ms in, the gain has settled.
+    // The sound that came in 200 ms in, once the gain had settled.
+    const int heardAt = 9600 + processor.getLatencySamples();
+    REQUIRE (heardAt < output.getNumSamples());
+
     for (int ch = 0; ch < 2; ++ch)
-        CHECK (output.getSample (ch, 9600) / 0.25f == Approx (1.995f).margin (0.005));
+        CHECK (output.getSample (ch, heardAt) / 0.25f == Approx (1.995f).margin (0.005));
 }
 
 TEST_CASE ("saut de gain sans clic", "[params]")
