@@ -12,6 +12,7 @@ add_executable(lavoix_tests
     CleaningTests.cpp
     DeEsserTests.cpp
     EditorTests.cpp
+    FormantTests.cpp
     KeyDetectorTests.cpp
     LevelMeterTests.cpp
     ParameterTests.cpp

@@ -129,6 +129,55 @@ inline double bandLevelDb (const float* x, int length, double sampleRate, double
     return detail::toDb (sum);
 }
 
+/** The level of the partial at exactly `hz`, in dB: what the Hann window
+    spreads around it, and nothing further than three bins of the stretch. */
+inline double partialLevelDb (const float* x, int length, double sampleRate, double hz)
+{
+    const auto spectrum = detail::spectrumOf (x, length, sampleRate);
+    const double reach = 3.0 * sampleRate / (double) length;
+    const auto first = (size_t) juce::jmax (0.0, std::ceil ((hz - reach) / spectrum.binHz));
+    const auto last = juce::jmin (spectrum.power.size() - 1, (size_t) std::floor ((hz + reach) / spectrum.binHz));
+    double power = 0.0;
+
+    for (size_t k = first; k <= last; ++k)
+        power += spectrum.power[k];
+
+    return detail::toDb (power);
+}
+
+/** Where the energy of the partials of `fundamentalHz` sits between two
+    frequencies: their mean frequency, weighted by their power. 0 when there
+    is nothing there. */
+inline double harmonicCentroidHz (const float* x, int length, double sampleRate, double fundamentalHz, double lowHz,
+                                  double highHz)
+{
+    const auto spectrum = detail::spectrumOf (x, length, sampleRate);
+    double weighted = 0.0, total = 0.0;
+
+    for (int partial = 1; partial * fundamentalHz <= highHz; ++partial)
+    {
+        const double hz = partial * fundamentalHz;
+
+        if (hz < lowHz)
+            continue;
+
+        // A quarter of the way to the next partial on each side: the whole
+        // of this one, nothing of its neighbours.
+        const auto first = (size_t) juce::jmax (0.0, std::ceil ((hz - 0.25 * fundamentalHz) / spectrum.binHz));
+        const auto last = juce::jmin (spectrum.power.size() - 1,
+                                      (size_t) std::floor ((hz + 0.25 * fundamentalHz) / spectrum.binHz));
+        double power = 0.0;
+
+        for (size_t k = first; k <= last; ++k)
+            power += spectrum.power[k];
+
+        weighted += hz * power;
+        total += power;
+    }
+
+    return total > 0.0 ? weighted / total : 0.0;
+}
+
 /** How much of the sound between half the fundamental and `maxHz` is NOT on
     a harmonic of `fundamentalHz`, in dB relative to all of it. A clean sung
     note gives a very negative figure; noise gives about 0. */

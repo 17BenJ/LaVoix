@@ -23,6 +23,7 @@ class PitchShifter
 {
 public:
     static constexpr int maxChannels = 2;
+    static constexpr float minFormantRatio = 0.5f, maxFormantRatio = 2.0f;
 
     /** Told about every cycle of the voice, in order; answers with the pitch
         ratio to apply to it (1 = unchanged, 2 = an octave up). */
@@ -43,6 +44,10 @@ public:
 
     /** nullptr: every cycle is left where it is. */
     void setListener (CycleListener* listenerToUse) noexcept { listener = listenerToUse; }
+
+    /** 1: the timbre as sung; 2: an octave brighter; 0.5: an octave darker.
+        Taken by each grain as it is laid down. Only sung notes change. */
+    void setFormantRatio (float ratio) noexcept;
 
     /** Once per input sample, right after analyzer.push().
         input: the sample of input time (now - inputDelaySamples);
@@ -87,11 +92,15 @@ private:
     void lookUpCycle (const VoiceView& voice, double from) noexcept;
     bool followCycle (const VoiceView& voice, double from, double& cycleSamples, double& next) noexcept;
     bool placeNextGrain() noexcept;
+    void placePlainGrain (double position, double left, double right) noexcept;
+    void placeStretchedGrain (double position, double left, double right, double stretch) noexcept;
 
     double rate = 0.0;
     int channels = 1, inputDelay = 0, latency = 0;
     double unvoicedStep = 0.0; // between two marks where there is no note
     double maxSpacing = 0.0;   // between two marks at most, for the latency to be enough
+    double formant = 1.0;      // how many times shorter the grains of a note are laid down
+    double formantRoom = 0.0;  // how early a grain may start before its spot, whenever the analysis answers
 
     // Sound, by input time
     std::array<std::vector<float>, maxChannels> inputRing, outputRing;

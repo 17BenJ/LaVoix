@@ -62,8 +62,14 @@ void PitchShifter::prepare (double sampleRate, int numChannels, int inputDelaySa
     const double forTheSound = 0.5 * (latency - inputDelay - kernelTaps / 2 - 1) - 1.0;
     const double forTheAnalysis = latency - frameWaitSeconds * rate;
     maxSpacing = juce::jmax (1.5 * unvoicedStep, juce::jmin (forTheSound, forTheAnalysis));
+    formantRoom = juce::jmax (maxSpacing, forTheAnalysis);
 
-    const int ringSize = juce::nextPowerOfTwo (latency + (int) std::ceil (maxSpacing) + 4 * kernelTaps);
+    // What is written ahead of the sample going out: a grain laid down
+    // longer than it was cut, for a darker timbre, ends that much further
+    // after its spot, and the spot itself is within one cycle of the sound
+    // heard last.
+    const double ahead = latency + (1.0 + 1.0 / minFormantRatio) * maxSpacing;
+    const int ringSize = juce::nextPowerOfTwo ((int) std::ceil (ahead) + 4 * kernelTaps);
     ringMask = ringSize - 1;
 
     for (auto& ring : inputRing)
@@ -121,6 +127,11 @@ void PitchShifter::reset() noexcept
 
     currentMark = 1;
     synthesis = 0.0;
+}
+
+void PitchShifter::setFormantRatio (float ratio) noexcept
+{
+    formant = std::isfinite (ratio) ? (double) juce::jlimit (minFormantRatio, maxFormantRatio, ratio) : 1.0;
 }
 
 void PitchShifter::process (const VoiceView& voice, const float* input, float* shifted, float* dry,
@@ -426,33 +437,9 @@ bool PitchShifter::followCycle (const VoiceView& voice, double from, double& cyc
 }
 
 //==============================================================================
-bool PitchShifter::placeNextGrain() noexcept
+/** A grain as it was cut: from one mark before to one mark after its own. */
+void PitchShifter::placePlainGrain (double position, double left, double right) noexcept
 {
-    // The grain to lay down is the one of the last mark at or before the
-    // spot. A mark that was moved onto its pulse takes the spot with it:
-    // counted from the marks, the pulses are not where they were, and the
-    // cycles that come out must stay evenly spaced all the same.
-    while (currentMark < newestMark && mark (currentMark + 1).position <= synthesis + mark (currentMark + 1).moved)
-    {
-        ++currentMark;
-        synthesis += mark (currentMark).moved;
-    }
-
-    if (currentMark >= newestMark)
-        return false; // where this cycle ends is not known yet
-
-    const Mark centre = mark (currentMark);
-    const double before = mark (currentMark - 1).position;
-    const double after = mark (currentMark + 1).position;
-
-    if (now - inputDelay < (std::int64_t) std::floor (after) + kernelTaps / 2)
-        return false; // the end of the grain has not been heard yet
-
-    // From the mark before to the mark after, fading in then out: laid down
-    // on their marks, the grains add up to the sound itself.
-    const double left = centre.position - before;
-    const double right = after - centre.position;
-
     auto first = (std::int64_t) std::ceil (synthesis - left);
     const auto last = (std::int64_t) std::floor (synthesis + right);
     const std::int64_t leaving = now - latency; // the sample about to go out
@@ -464,7 +451,7 @@ bool PitchShifter::placeNextGrain() noexcept
     }
 
     // Reading the sound `shift` samples away from where it is written.
-    const double shift = centre.position - synthesis;
+    const double shift = position - synthesis;
     double whole = std::floor (shift);
     int phase = (int) std::lround ((shift - whole) * kernelPhases);
 
@@ -504,6 +491,127 @@ bool PitchShifter::placeNextGrain() noexcept
             outputRing[(size_t) ch][target] += weight * value;
         }
     }
+}
+
+/** The same grain laid down `stretch` times shorter, and as much louder as
+    keeps its power: the sample `x` after the spot is the sound `x * stretch`
+    after the mark. */
+void PitchShifter::placeStretchedGrain (double position, double left, double right, double stretch) noexcept
+{
+    auto first = (std::int64_t) std::ceil (synthesis - left / stretch);
+    const auto last = (std::int64_t) std::floor (synthesis + right / stretch);
+    const std::int64_t leaving = now - latency;
+
+    if (first < leaving)
+    {
+        first = leaving;
+        lateGrains = juce::jmin (lateGrains, std::numeric_limits<int>::max() - 1) + 1;
+    }
+
+    const double gain = std::sqrt (stretch);
+    constexpr double quarterTurn = juce::MathConstants<double>::halfPi;
+    constexpr int centreTap = kernelTaps / 2 - 1;
+
+    for (std::int64_t index = first; index <= last; ++index)
+    {
+        const double x = ((double) index - synthesis) * stretch;
+        const double fade = std::cos (quarterTurn * (x < 0.0 ? x / left : x / right));
+        const auto weight = (float) (gain * fade * fade);
+
+        // Every sample is read at its own place between two samples of the
+        // sound: with the two nearest rows of the kernel, mixed.
+        const double place = position + x;
+        const double whole = std::floor (place);
+        const double fraction = (place - whole) * kernelPhases;
+        const int phase = juce::jlimit (0, kernelPhases - 1, (int) fraction);
+        const auto mix = (float) juce::jlimit (0.0, 1.0, fraction - phase);
+        const float* near = kernel.data() + (size_t) (phase * kernelTaps);
+        float taps[kernelTaps];
+
+        if (phase + 1 < kernelPhases)
+        {
+            const float* far = near + kernelTaps;
+
+            for (int j = 0; j < kernelTaps; ++j)
+                taps[j] = near[j] + mix * (far[j] - near[j]);
+        }
+        else
+        {
+            // The row after the last is the exact copy of the next sample.
+            for (int j = 0; j < kernelTaps; ++j)
+                taps[j] = (1.0f - mix) * near[j];
+
+            taps[centreTap + 1] += mix;
+        }
+
+        const auto target = (size_t) (index & ringMask);
+        const auto source = (std::int64_t) whole - centreTap;
+
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            const auto& in = inputRing[(size_t) ch];
+            float value = 0.0f;
+
+            for (int j = 0; j < kernelTaps; ++j)
+                value += taps[j] * in[(size_t) ((source + j) & ringMask)];
+
+            outputRing[(size_t) ch][target] += weight * value;
+        }
+    }
+}
+
+bool PitchShifter::placeNextGrain() noexcept
+{
+    // The grain to lay down is the one of the last mark at or before the
+    // spot. A mark that was moved onto its pulse takes the spot with it:
+    // counted from the marks, the pulses are not where they were, and the
+    // cycles that come out must stay evenly spaced all the same.
+    while (currentMark < newestMark && mark (currentMark + 1).position <= synthesis + mark (currentMark + 1).moved)
+    {
+        ++currentMark;
+        synthesis += mark (currentMark).moved;
+    }
+
+    if (currentMark >= newestMark)
+        return false; // where this cycle ends is not known yet
+
+    const Mark centre = mark (currentMark);
+    const double before = mark (currentMark - 1).position;
+    const double after = mark (currentMark + 1).position;
+
+    if (now - inputDelay < (std::int64_t) std::floor (after) + kernelTaps / 2)
+        return false; // the end of the grain has not been heard yet
+
+    // From the mark before to the mark after, fading in then out: laid down
+    // on their marks, the grains add up to the sound itself.
+    const double left = centre.position - before;
+    const double right = after - centre.position;
+
+    const std::int64_t leaving = now - latency; // the sample about to go out
+
+    // The timbre of a note is moved by laying its grains down shorter (it
+    // goes up) or longer (it goes down) than they were cut: every resonance
+    // of the mouth moves by that much, and the grains stay as far apart, so
+    // the note stays the same. Anything else keeps its timbre.
+    double stretch = centre.voiced ? formant : 1.0;
+
+    if (stretch < 1.0)
+    {
+        // A longer grain starts earlier: no earlier than what is sure to be
+        // left of the latency whenever the analysis answers (the same figure
+        // for every grain, or the timbre would flutter with the analysis
+        // frames), nor than what is left now. Only the lowest voices are
+        // held back.
+        const double room = juce::jmin (formantRoom, synthesis - (double) leaving);
+
+        if (left > stretch * room)
+            stretch = room > left ? left / room : 1.0;
+    }
+
+    if (juce::exactlyEqual (stretch, 1.0))
+        placePlainGrain (centre.position, left, right);
+    else
+        placeStretchedGrain (centre.position, left, right, stretch);
 
     // The next grain goes one cycle further, shortened or stretched by the
     // ratio asked: one cycle of the voice, which is the way to the next mark
