@@ -30,7 +30,7 @@ Glisse LaVoix sur la piste de voix et lance la lecture.
 - **Quantité** : de combien les sifflantes sont baissées.
 - **Douceur** : vers la gauche, le de-esser agit franchement, d'un coup, et relâche vite ; vers la droite, il dose selon la force du sifflement et relâche lentement (plus doux, plus naturel).
 
-*Anti-pop.* Un « pop », c'est le coup de souffle qui cogne le micro sur un « p » ou un « b ». LaVoix baisse le grave juste pendant le coup, puis le rend. La note chantée n'est pas touchée.
+*Anti-pop.* Un « pop », c'est le coup de souffle qui cogne le micro sur un « p » ou un « b ». LaVoix baisse le grave juste pendant le coup (environ un vingtième de seconde), puis le rend. Si une note est chantée au même instant, son grave baisse avec le coup pendant ce court moment ; le reste de la voix n'est pas touché.
 
 - **Quantité** : de combien le coup est atténué. Vers la gauche, on l'entend encore un peu ; à fond, il disparaît presque. À 0, le module ne fait rien.
 
@@ -39,6 +39,7 @@ Glisse LaVoix sur la piste de voix et lance la lecture.
 - **Quantité** : c'est un plafond. Vers le milieu, seules les respirations fortes sont baissées, et elles deviennent discrètes ; les petites restent comme elles sont. À fond, toutes les respirations reconnues sont retirées — ramenées au niveau du bruit de fond de la prise, pas plus bas, pour ne pas laisser un « trou ». À 0, le module ne fait rien.
 - **Sensibilité** : ce qui compte comme une respiration. Vers la gauche, seulement les respirations évidentes ; vers la droite, aussi les courtes et les faibles, avec plus de risque de toucher une consonne soufflée (« f », « h », fin de mot).
 - **Passages chuchotés** : dans un chuchotement, LaVoix ne peut pas toujours distinguer un mot d'un souffle. Sur ces passages, baisse Quantité à 0 (le réglage s'automatise).
+- **Au tout début** : LaVoix apprend le niveau de la voix et le bruit de fond de la pièce en écoutant la prise. La respiration qui précède le tout premier mot n'est donc pas baissée. Et quand la prise arrive après un silence complet (juste après l'ouverture du projet, au début d'un export), il lui faut deux ou trois secondes de pauses pour connaître le bruit de fond : d'ici là, avec Quantité vers le haut, le bruit de fond peut être baissé en même temps que les respirations.
 
 *Bouche.* Il efface les petits clics de lèvres, de langue ou de salive, dans les silences comme par-dessus une note tenue. Il ne retire que les quelques millièmes de seconde du clic.
 
@@ -47,10 +48,12 @@ Glisse LaVoix sur la piste de voix et lance la lecture.
 *Écoute* (sous les réglages de chaque ligne) : fait entendre uniquement ce que le module retire, pour régler à l'oreille.
 
 - Une seule Écoute à la fois : en allumer une éteint les autres. La ligne qui est en Écoute est entourée en jaune, même quand tu regardes une autre ligne.
-- Les Écoute de l'anti-pop, des respirations et de la bouche ne sont jamais enregistrées : à l'ouverture d'un projet elles sont éteintes, pour qu'un export ne parte pas avec une Écoute oubliée.
+- Les Écoute de l'anti-pop, des respirations et de la bouche ne sont jamais enregistrées : à l'ouverture d'un projet elles sont éteintes. Et quand Ableton calcule un export, LaVoix n'en tient pas compte : une Écoute oubliée ne part pas dans le fichier. (Un export « en temps réel » fait exception : là, éteins-la avant.)
 - Celle du de-esser, elle, est enregistrée avec le projet comme avant : pense à la couper.
 
 *Automation.* Chaque module a un réglage qu'Ableton peut automatiser : Quantité pour le de-esser, l'anti-pop et les respirations, Sensibilité pour la bouche. Pour l'anti-pop, les respirations et la bouche, ce réglage à 0 revient à éteindre le module : c'est comme ça qu'on l'allume et l'éteint par automation. Leurs trois interrupteurs et la Sensibilité des respirations sont enregistrés avec le projet, mais ne s'automatisent pas.
+
+*Niveau de la prise.* LaVoix reconnaît le chant en partie à son niveau. Si la voix est enregistrée très bas (crêtes sous −30 dB environ sur le vumètre d'entrée), les notes douces peuvent passer pour du silence : l'autotune ne les corrige pas, et l'anti-pop comme la bouche les traitent comme une pause. Monte alors le bouton Entrée jusqu'à ce que la voix crête entre −18 et −6 dB.
 
 *Anciens projets.* Un projet enregistré avec une version précédente sonne comme avant : l'anti-pop, les respirations et la bouche y sont éteints. Allume-les ligne par ligne si tu veux nettoyer la prise. Sur une piste où tu poses LaVoix pour la première fois, ils sont allumés, sur des réglages doux.
 
