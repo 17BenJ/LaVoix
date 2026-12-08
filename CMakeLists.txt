@@ -59,6 +59,7 @@ target_sources(LaVoix PRIVATE
     src/music/KeyDetector.cpp
     src/music/Scales.cpp
     src/params/ParameterLayout.cpp
+    src/presets/Presets.cpp
     src/ui/AutotunePanel.cpp
     src/ui/CleaningPanel.cpp
     src/ui/Controls.cpp

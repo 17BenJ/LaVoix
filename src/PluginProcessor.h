@@ -113,6 +113,23 @@ public:
     int getSelectedCleaner() const noexcept { return selectedCleaner.load(); }
     void setSelectedCleaner (int index) noexcept;
 
+    //==========================================================================
+    /** Message thread. Gives the plugin the style of a preset (its rank in
+        presets::all()): the ten effects in full and the character of the
+        autotune, each setting moved as a gesture of the user. Neither the
+        scale, nor the cleaning column, nor the gains. A rank outside the
+        list does nothing. */
+    void applyPreset (int index);
+
+    /** The preset last chosen, 0 for "Par défaut". Saved with the project,
+        by name; not automatable. */
+    int getPresetIndex() const noexcept { return presetIndex.load(); }
+
+    /** Message thread. Whether a style setting is no longer what the preset
+        gives it (to a thousandth of its range): worked out, never saved, so
+        an automation that moves one shows it too. */
+    bool isPresetModified() const;
+
     /** Message thread. Switches the autotune from Écoute to Verrou. With
         `copyDetected`, the scale heard so far (if any) first becomes the
         Tonique and Gamme settings: the lock keeps what the plugin found. A
@@ -148,6 +165,7 @@ private:
     std::array<std::atomic<bool>, numCleaners> cleanerListening { { { false }, { false }, { false }, { false } } };
     std::atomic<float> breathSensitivity { defaultBreathSensitivity };
     std::atomic<int> selectedCleaner { 0 };
+    std::atomic<int> presetIndex { 0 };
 
     std::atomic<float>* inGainDb = nullptr;
     std::atomic<float>* outGainDb = nullptr;

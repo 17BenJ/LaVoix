@@ -20,6 +20,7 @@ add_executable(lavoix_tests
     PitchCorrectorTests.cpp
     PitchDetectorTests.cpp
     PitchShifterTests.cpp
+    PresetTests.cpp
     ProcessorTests.cpp
     ScalesTests.cpp
     SupportTests.cpp

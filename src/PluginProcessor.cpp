@@ -4,6 +4,7 @@
 #include "music/Scales.h"
 #include "params/ParamIDs.h"
 #include "params/ParameterLayout.h"
+#include "presets/Presets.h"
 
 namespace
 {
@@ -17,11 +18,13 @@ const juce::Identifier breathOnProperty { "breathOn" };
 const juce::Identifier mouthOnProperty { "mouthOn" };
 const juce::Identifier breathSensitivityProperty { "breathSens" };
 const juce::Identifier selectedCleanerProperty { "selectedCleaner" };
+const juce::Identifier presetProperty { "preset" };
 const juce::Identifier parameterIdProperty { "id" };
 const juce::Identifier parameterValueProperty { "value" };
 
 constexpr float largestSaneSample = 100.0f; // +40 dB: beyond this, an upstream plugin has gone wrong
 constexpr int lockWatchHz = 20;
+constexpr float presetTolerance = 0.001f; // of a setting's range: closer than that, it is the preset's value
 constexpr int firstVersionWithVoiceEffects = 3; // harmonies, doubler and formant heard from there on
 
 /** A number a person could have typed: digits, a sign, a decimal point, an exponent. */
@@ -324,6 +327,45 @@ void LaVoixProcessor::timerCallback()
     lockSeen.store (locked);
 }
 
+//==============================================================================
+void LaVoixProcessor::applyPreset (int index)
+{
+    const auto& all = presets::all();
+
+    if (index < 0 || index >= (int) all.size())
+        return;
+
+    // Every style setting, named by the preset or not: what it does not
+    // name goes back to how the plugin is born.
+    for (const char* id : presets::styleParameters())
+        if (const auto* parameter = state.getParameter (id))
+            setPlainValue (id, presets::valueFor (all[(size_t) index], id,
+                                                  parameter->convertFrom0to1 (parameter->getDefaultValue())));
+
+    // The name is saved with the project without being a parameter: the
+    // host has to be told that the project has changed.
+    if (presetIndex.exchange (index) != index)
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+bool LaVoixProcessor::isPresetModified() const
+{
+    const auto& preset = presets::all()[(size_t) presetIndex.load()];
+
+    for (const char* id : presets::styleParameters())
+    {
+        if (const auto* parameter = state.getParameter (id))
+        {
+            const float given = presets::valueFor (preset, id, parameter->convertFrom0to1 (parameter->getDefaultValue()));
+
+            if (std::abs (parameter->getValue() - parameter->convertTo0to1 (given)) > presetTolerance)
+                return true;
+        }
+    }
+
+    return false;
+}
+
 void LaVoixProcessor::setCustomNotes (int mask)
 {
     mask &= allNotes;
@@ -426,6 +468,7 @@ void LaVoixProcessor::getStateInformation (juce::MemoryBlock& destData)
     tree.setProperty (mouthOnProperty, isCleanerOn (Cleaner::mouth), nullptr);
     tree.setProperty (breathSensitivityProperty, getBreathSensitivity(), nullptr);
     tree.setProperty (selectedCleanerProperty, getSelectedCleaner(), nullptr);
+    tree.setProperty (presetProperty, juce::String::fromUTF8 (presets::all()[(size_t) getPresetIndex()].name), nullptr);
 
     if (const auto xml = tree.createXml())
         copyXmlToBinary (*xml, destData);
@@ -470,6 +513,11 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     const auto savedCleaner = tree.getProperty (selectedCleanerProperty).toString();
     setSelectedCleaner (isReadableNumber (savedCleaner) ? savedCleaner.getIntValue() : 0);
+
+    // The preset, by its name: a project that has none (it was saved before
+    // there were presets), or one this version does not know, opens on
+    // "Par défaut".
+    presetIndex.store (juce::jmax (0, presets::indexOf (tree.getProperty (presetProperty).toString().toRawUTF8())));
 
     // A setting that cannot be read (a project edited by hand, a damaged
     // file) goes back to its default instead of to zero.
