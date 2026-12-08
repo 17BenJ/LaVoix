@@ -273,6 +273,23 @@ TEST_CASE ("une voix soufflée n'est pas dé-essée", "[deesser]")
     }
 }
 
+TEST_CASE ("bruit de fond seul : aucune réduction une fois qu'il a duré", "[deesser]")
+{
+    // White noise at -60 dB, RMS (makeNoise is uniform in [-0.5, 0.5]).
+    auto noise = makeNoise (1, at (8.0), 51u);
+    noise.applyGain (juce::Decibels::decibelsToGain (-60.0f) * std::sqrt (3.0f) * 2.0f);
+
+    const auto pass = deEss (noise, settingsWith (1.0f, 0.5f));
+    float strongest = 0.0f;
+
+    for (size_t i = (size_t) at (5.0); i < pass.reduction.size(); ++i)
+        strongest = juce::jmax (strongest, pass.reduction[i]);
+
+    CHECK (juce::exactlyEqual (strongest, 0.0f));
+    CHECK (identical (delayed (noise, pass.delay), 0, pass.out, 0) == false); // it did act at first, as on any new hiss
+    CHECK (maxDifferenceDb (pass.out, delayed (noise, pass.delay), at (5.0), at (8.0)) <= -150.0);
+}
+
 TEST_CASE ("Écoute : on entend exactement ce qui est retiré", "[deesser]")
 {
     const auto in = phrase();

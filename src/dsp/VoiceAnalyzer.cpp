@@ -25,6 +25,16 @@ constexpr double voiceLevelReleaseSeconds = 5.0;
 constexpr float gateOpenDb = -40.0f;         // relative to the recent level of the voice
 constexpr float gateWidthDb = 10.0f;
 constexpr float silenceEnergy = 1.0e-10f;    // -100 dB
+
+// The background. A hiss that is always there (a preamp, a room) is all
+// high frequencies too. What tells it from an "s" is that it lasts: the
+// floor is the least the high band has held lately, and only what stands
+// clear of it is a consonant.
+constexpr double steadySeconds = 0.05;        // over which the high band is averaged for the floor
+constexpr double floorRiseDbPerSecond = 12.0; // how fast the floor comes up to a hiss that stays
+constexpr float floorClearDb = 6.0f;          // this far above the floor an "s" begins…
+constexpr float floorWidthDb = 6.0f;          // …and this much further it is certain
+constexpr float lowestFloor = 1.0e-9f;        // -90 dB
 constexpr double crossingMemorySeconds = 0.25;
 constexpr double crossingMinimumSeconds = 0.02;
 constexpr float minSibilantHz = 4000.0f, maxSibilantHz = 10000.0f;
@@ -85,6 +95,8 @@ void VoiceAnalyzer::prepare (double rate)
     }
 
     envelopeCoefficient = (float) (1.0 - std::exp (-1.0 / (envelopeSeconds * rate)));
+    steadyCoefficient = (float) (1.0 - std::exp (-1.0 / (steadySeconds * rate)));
+    floorRise = (float) std::pow (10.0, floorRiseDbPerSecond / (10.0 * rate));
     levelRelease = (float) std::exp (-1.0 / (voiceLevelReleaseSeconds * rate));
     crossingDecay = (float) std::exp (-1.0 / (crossingMemorySeconds * rate));
     persistenceSamples = juce::jmax (1, (int) std::lround (persistenceSeconds * rate));
@@ -108,6 +120,8 @@ void VoiceAnalyzer::reset() noexcept
     hissFilterA.reset();
     hissFilterB.reset();
     hissEnergy = totalEnergy = voiceLevel = 0.0f;
+    steadyHiss = 0.0f;
+    hissFloor = lowestFloor;
     lastHiss = 0.0f;
     persistence = 0;
     crossings = crossingTime = 0.0f;
@@ -244,6 +258,19 @@ void VoiceAnalyzer::followSibilance (float sample) noexcept
     // The recent level of the voice: jumps up with it, sinks slowly.
     voiceLevel = juce::jmax (totalEnergy, voiceLevel * levelRelease);
 
+    // The floor follows the high band down at once, and up slowly. During
+    // a sung note it does not come up at all: however long the note is
+    // held, its own brightness is not the background, and the "s" that
+    // ends it must still stand clear.
+    steadyHiss += (hiss * hiss - steadyHiss) * steadyCoefficient;
+
+    const bool singing = frameCount > 0 && frames[(size_t) ((frameCount - 1) & (frameMemory - 1))].voiced;
+
+    if (! singing)
+        hissFloor *= floorRise;
+
+    hissFloor = juce::jmax (lowestFloor, juce::jmin (hissFloor, steadyHiss));
+
     const bool crossed = (hiss >= 0.0f) != (lastHiss >= 0.0f);
     lastHiss = hiss;
 
@@ -262,6 +289,10 @@ void VoiceAnalyzer::followSibilance (float sample) noexcept
         // Far below the voice it is background hiss, not a consonant.
         const float relativeDb = 10.0f * std::log10 (totalEnergy / voiceLevel);
         index *= juce::jlimit (0.0f, 1.0f, (relativeDb - (gateOpenDb - gateWidthDb)) / gateWidthDb);
+
+        // So is a hiss no stronger than the one that is always there.
+        const float aboveFloorDb = 10.0f * std::log10 (hissEnergy / hissFloor);
+        index *= juce::jlimit (0.0f, 1.0f, (aboveFloorDb - floorClearDb) / floorWidthDb);
     }
 
     // Only what lasts is a consonant: a click is over within a few samples.

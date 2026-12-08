@@ -81,7 +81,9 @@ public:
     float getDecimated (std::int64_t index) const noexcept { return decimatedAt (index, 0); }
 
     //==========================================================================
-    /** 0 to 1: how much the sample just pushed belongs to a sibilant. */
+    /** 0 to 1: how much the sample just pushed belongs to a sibilant.
+        A hiss that lasts is the background, not a consonant: after a few
+        seconds of it alone, this is 0. */
     float getSibilance() const noexcept { return sibilance; }
 
     /** Where this voice's sibilants sit, 4 to 10 kHz; 6.5 kHz until some
@@ -149,6 +151,8 @@ private:
     Biquad hissFilterA, hissFilterB;
     float envelopeCoefficient = 0.0f, levelRelease = 0.0f, crossingDecay = 0.0f;
     float hissEnergy = 0.0f, totalEnergy = 0.0f, voiceLevel = 0.0f;
+    float steadyCoefficient = 0.0f, floorRise = 1.0f;
+    float steadyHiss = 0.0f, hissFloor = 0.0f; // the hiss that is always there
     float lastHiss = 0.0f;
     int persistence = 0, persistenceSamples = 1;
     float crossings = 0.0f, crossingTime = 0.0f;

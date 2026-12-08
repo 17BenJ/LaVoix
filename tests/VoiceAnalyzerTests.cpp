@@ -1,5 +1,6 @@
 #include "dsp/VoiceAnalyzer.h"
 #include "support/Measure.h"
+#include "support/Phrases.h"
 #include "support/VoiceSynth.h"
 #include "TestHelpers.h"
 
@@ -482,6 +483,104 @@ TEST_CASE ("l'analyse tient à toutes les fréquences, même inhabituelles", "[a
         CHECK (analyzer.getSibilantFrequencyHz() >= 4000.0f);
         CHECK (analyzer.getSibilantFrequencyHz() <= 10000.0f);
     }
+}
+
+namespace
+{
+/** White noise at a given level (RMS, in dB below full scale). */
+juce::AudioBuffer<float> backgroundNoise (double seconds, float levelDb, juce::uint32 seed)
+{
+    auto noise = makeNoise (1, (int) (seconds * sampleRate), seed);
+    // makeNoise is uniform in [-0.5, 0.5]: its RMS is 0.5 / sqrt (3).
+    noise.applyGain (juce::Decibels::decibelsToGain (levelDb) * std::sqrt (3.0f) * 2.0f);
+    return noise;
+}
+} // namespace
+
+TEST_CASE ("un bruit de fond seul n'est pas une sifflante", "[analyzer][floor]")
+{
+    for (const float noiseDb : { -60.0f, -40.0f })
+    {
+        INFO ("bruit à " << noiseDb << " dB");
+        const auto noise = backgroundNoise (8.0, noiseDb, 41u);
+        REQUIRE (levelDb (noise.getReadPointer (0), noise.getNumSamples()) == Approx (noiseDb).margin (0.2));
+
+        // Nothing tells a hiss that has just begun from an "s"; one that
+        // has lasted four seconds is no consonant.
+        VoiceAnalyzer analyzer;
+        analyzer.prepare (sampleRate);
+        const auto fromTheStart = listen (analyzer, noise).sibilance;
+        CHECK (juce::exactlyEqual (highest (fromTheStart, 4 * 48000, fromTheStart.size()), 0.0f));
+
+        // The same after half a second of digital silence.
+        juce::AudioBuffer<float> silence (1, 24000);
+        silence.clear();
+        analyzer.reset();
+        const auto afterSilence = listen (analyzer, joined (silence, noise)).sibilance;
+        CHECK (juce::exactlyEqual (highest (afterSilence, 24000 + 4 * 48000, afterSilence.size()), 0.0f));
+    }
+}
+
+TEST_CASE ("une sifflante sur un fond de bruit reste une sifflante", "[analyzer][floor]")
+{
+    // Five seconds of hiss alone, then twice: the phrase with its "s" (from
+    // 0.5 to 0.7 s of the phrase), and a second of hiss alone.
+    const auto phrase = phraseWithSibilant();
+    const int phraseLength = phrase.getNumSamples();
+    const int firstPhrase = 5 * 48000, secondPhrase = firstPhrase + phraseLength + 48000;
+
+    auto sound = backgroundNoise (5.0 + 2.0 * (1.2 + 1.0), -60.0f, 43u);
+    sound.addFrom (0, firstPhrase, phrase, 0, 0, phraseLength);
+    sound.addFrom (0, secondPhrase, phrase, 0, 0, phraseLength);
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto heard = listen (analyzer, sound).sibilance;
+
+    for (const int start : { firstPhrase, secondPhrase })
+    {
+        INFO ("phrase à " << start);
+        // Every "s" is heard in full…
+        CHECK (lowest (heard, (size_t) start + 24000 + 960, (size_t) start + 33600 - 480) >= 0.9f);
+        // …the vowel around it is none…
+        CHECK (highest (heard, (size_t) start + 2400, (size_t) start + 24000 - 480) <= 0.05f);
+        // …and the hiss that follows the phrase is none either.
+        CHECK (juce::exactlyEqual (highest (heard, (size_t) (start + phraseLength) + 2400, (size_t) (start + phraseLength) + 48000), 0.0f));
+    }
+
+    // Nor was the hiss before the first phrase, once it had lasted.
+    CHECK (juce::exactlyEqual (highest (heard, 4 * 48000, (size_t) firstPhrase), 0.0f));
+}
+
+TEST_CASE ("le s qui termine une longue note tenue est entendu en entier", "[analyzer][floor]")
+{
+    // A voice as bright as a sawtooth holds a note for six seconds…
+    constexpr int noteLength = 6 * 48000, sibilantLength = 9600;
+    juce::AudioBuffer<float> sound (1, noteLength + sibilantLength);
+    sound.clear();
+
+    for (int harmonic = 1; harmonic * 220.0 < 12000.0; ++harmonic)
+        for (int i = 0; i < noteLength; ++i)
+            sound.addSample (0, i, (float) (0.1 / harmonic
+                                            * std::sin (juce::MathConstants<double>::twoPi * 220.0 * harmonic * i / sampleRate)));
+
+    // …and ends on an "s" only 8 dB above what the note itself had up there.
+    const double brightnessDb = bandLevelDb (sound.getReadPointer (0, 48000), 48000, sampleRate, 4500.0, 24000.0);
+    auto sibilant = synthSibilant (sampleRate, sibilantLength, 6500.0, 0.1f, 9u);
+    sibilant.applyGain (juce::Decibels::decibelsToGain ((float) (brightnessDb + 8.0
+                                                                   - levelDb (sibilant.getReadPointer (0), sibilantLength))));
+    sound.addFrom (0, noteLength, sibilant, 0, 0, sibilantLength);
+
+    // A faint hiss under it all.
+    const auto hiss = backgroundNoise (6.2, -80.0f, 45u);
+    sound.addFrom (0, 0, hiss, 0, 0, sound.getNumSamples());
+
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const auto heard = listen (analyzer, sound).sibilance;
+
+    // The brightness of the note is not the background, however long it lasts.
+    CHECK (lowest (heard, (size_t) noteLength + 960, (size_t) (noteLength + sibilantLength) - 480) >= 0.9f);
 }
 
 //==============================================================================
