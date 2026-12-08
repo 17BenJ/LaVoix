@@ -101,6 +101,7 @@ void MouthCleaner::prepare (double newSampleRate, int, int foresightSamples)
     envelopeFall = (float) std::exp (-1.0 / (envelopeFallSeconds * sampleRate));
     slotLength = juce::jmax (1, (int) std::ceil (sampleRate / slotsPerSecond));
     slots.assign ((size_t) slotMemory, 0.0f);
+    slotSensitivities.assign ((size_t) slotMemory, 0.0f);
 
     localSlots = slotsIn (localSeconds);
     guardSlots = slotsIn (guardSeconds);
@@ -191,6 +192,7 @@ void MouthCleaner::hear (float monoSample, const VoiceAnalyzer& analyzer) noexce
 
     inSlot = 0;
     slots[(size_t) (slotCount & (slotMemory - 1))] = slotPeak;
+    slotSensitivities[(size_t) (slotCount & (slotMemory - 1))] = sensitivity;
     slotPeak = 0.0f;
     ++slotCount;
 
@@ -205,11 +207,14 @@ void MouthCleaner::hear (float monoSample, const VoiceAnalyzer& analyzer) noexce
     if (analyzer.getFrameAt (earlier).voiced)
         lastVoice = earlier;
 
-    if (sensitivity > 0.0f)
-        examine (slot, analyzer);
+    // A spike is judged with the Sensibilité of the moment it was heard,
+    // not with that of now: an automation then acts where it was drawn.
+    if (slot >= 0)
+        if (const float then = slotSensitivities[(size_t) (slot & (slotMemory - 1))]; then > 0.0f)
+            examine (slot, then, analyzer);
 }
 
-void MouthCleaner::examine (std::int64_t slot, const VoiceAnalyzer& analyzer) noexcept
+void MouthCleaner::examine (std::int64_t slot, float sensitivityThen, const VoiceAnalyzer& analyzer) noexcept
 {
     const float top = slotAt (slot);
 
@@ -222,7 +227,7 @@ void MouthCleaner::examine (std::int64_t slot, const VoiceAnalyzer& analyzer) no
             return;
 
     // How long does it last? Too long, and it is a sound, not a click.
-    const int limit = slotsIn (shortestLimitSeconds + sensitivity * (longestLimitSeconds - shortestLimitSeconds));
+    const int limit = slotsIn (shortestLimitSeconds + sensitivityThen * (longestLimitSeconds - shortestLimitSeconds));
     const float foot = extentShare * top;
     std::int64_t first = slot, last = slot;
 
@@ -247,7 +252,7 @@ void MouthCleaner::examine (std::int64_t slot, const VoiceAnalyzer& analyzer) no
 
     const float ratio = top / juce::jmax (around, 1.0e-12f);
 
-    if (ratio < strictestRatio + sensitivity * (loosestRatio - strictestRatio))
+    if (ratio < strictestRatio + sensitivityThen * (loosestRatio - strictestRatio))
         return;
 
     // Two more like it close by: slow, uneven cycles of a creaky voice.
@@ -303,7 +308,7 @@ void MouthCleaner::examine (std::int64_t slot, const VoiceAnalyzer& analyzer) no
         sung = analyzer.getFrameAt (topTime + after).voiced;
 
     // The voice has just stopped: the consonant that ends a word.
-    const double wordEnd = wordEndLongestSeconds + sensitivity * (wordEndShortestSeconds - wordEndLongestSeconds);
+    const double wordEnd = wordEndLongestSeconds + sensitivityThen * (wordEndShortestSeconds - wordEndLongestSeconds);
 
     if (! sung && (double) (topTime - voiceBefore) <= wordEnd * sampleRate)
         return;

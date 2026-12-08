@@ -83,13 +83,13 @@ private:
 
     float slotAt (std::int64_t index) const noexcept;
     int slotsIn (double seconds) const noexcept;
-    void examine (std::int64_t slot, const VoiceAnalyzer& analyzer) noexcept;
+    void examine (std::int64_t slot, float sensitivityThen, const VoiceAnalyzer& analyzer) noexcept;
     void erase (Ahead& where, std::int64_t firstSlot, std::int64_t lastSlot, float amount) noexcept;
 
     double sampleRate = 48000.0;
     int foresight = 0, delaySamples = 0;
     Settings settings;
-    float sensitivity = 0.5f;
+    float sensitivity = 0.5f; // of the sound heard now
 
     // Listening: the peaks of the high part, a few thousand a second
     HighPass highPass;
@@ -97,6 +97,7 @@ private:
     int slotLength = 1, inSlot = 0;
     float slotPeak = 0.0f;
     std::vector<float> slots; // a power of two long
+    std::vector<float> slotSensitivities; // Sensibilité when each slot was heard
     std::int64_t slotCount = 0;
     int hindsight = 0, localSlots = 1, guardSlots = 1, nearSlots = 1, farSlots = 1;
     int beforeSamples = 0, afterSamples = 0, edgeSamples = 1;

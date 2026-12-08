@@ -670,6 +670,52 @@ TEST_CASE ("les réglages du nettoyage agissent en face du son", "[cleaning]")
         CHECK (sameAsItWentIn (out, in, 1.20, 1.735));
         CHECK (levelDb (in.getReadPointer (0, at (2.05)), at (0.30)) - outLevelDb (out, 2.05, 2.35) >= 30.0);
     }
+
+    SECTION ("Sensibilité de la bouche changée entre deux clics")
+    {
+        auto in = quiet (2.0);
+        addRoom (in, -80.0f);
+
+        for (const double start : { 0.50, 1.00 })
+            mixIn (in, synthClick (sampleRate, 0.004, 3000.0, 0.2f, 2), start, sampleRate);
+
+        // How much of a click is gone.
+        const auto clickLoss = [&in] (const juce::AudioBuffer<float>& out, double start)
+        {
+            const double from = start - 0.004, to = start + 0.008;
+            return bandLevelDb (in.getReadPointer (0, at (from)), at (to - from), sampleRate, 2000.0, 9000.0)
+                       - outBandDb (out, from, to, 2000.0, 9000.0);
+        };
+
+        for (const bool raised : { false, true })
+        {
+            INFO ((raised ? "de 0 à 100 %" : "de 50 % à 0"));
+            Host host (false);
+            host.voiceOff();
+            host.processor.setCleanerOn (Cleaner::mouth, true);
+            host.set (ParamIDs::mouthSens, raised ? 0.0f : 50.0f);
+
+            // Changed 60 ms after the first click went in: the cleaner has
+            // not made up its mind about it yet. Each click is judged with
+            // the setting of its own instant all the same.
+            const auto out = host.play (in, { 480 }, [&host, raised] (int block)
+            {
+                if (block * 480 == at (0.56))
+                    host.set (ParamIDs::mouthSens, raised ? 100.0f : 0.0f);
+            });
+
+            if (raised)
+            {
+                CHECK (clickLoss (out, 0.50) == Approx (0.0).margin (0.01));
+                CHECK (clickLoss (out, 1.00) >= 12.0);
+            }
+            else
+            {
+                CHECK (clickLoss (out, 0.50) >= 12.0);
+                CHECK (clickLoss (out, 1.00) == Approx (0.0).margin (0.01));
+            }
+        }
+    }
 }
 
 TEST_CASE ("Écoute de chaque module de nettoyage : on n'entend que ce qu'il retire", "[cleaning]")
