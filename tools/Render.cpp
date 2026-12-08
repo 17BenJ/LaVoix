@@ -7,6 +7,10 @@
 // "demo" is a sung phrase made on the spot. Settings are given as the host
 // shows them, for instance: tuneLock=1 tuneKey=9 tuneScale=1 tuneSpeed=100
 //
+// The cleaning settings the host does not see are given the same way:
+// popOn= breathOn= mouthOn= (0 or 1), breathSens= (0 to 100), and
+// popListen= breathListen= mouthListen= (0 or 1).
+//
 // Exit code: 0 when all went well, 1 for a file that cannot be read or
 // written, 2 for a setting that does not exist.
 
@@ -180,6 +184,45 @@ juce::String text (const char* utf8)
 {
     return juce::String::fromUTF8 (utf8);
 }
+
+/** Sets a cleaning setting kept out of the host's list; false when `id` is
+    not one of them. */
+bool setLocalSetting (LaVoixProcessor& processor, const juce::String& id, float value)
+{
+    using Cleaner = LaVoixProcessor::Cleaner;
+
+    struct Named
+    {
+        const char* on;
+        const char* listen;
+        Cleaner cleaner;
+    };
+
+    for (const Named& named : { Named { "popOn", "popListen", Cleaner::antiPop },
+                                Named { "breathOn", "breathListen", Cleaner::breaths },
+                                Named { "mouthOn", "mouthListen", Cleaner::mouth } })
+    {
+        if (id == named.on)
+        {
+            processor.setCleanerOn (named.cleaner, value > 0.5f);
+            return true;
+        }
+
+        if (id == named.listen)
+        {
+            processor.setCleanerListening (named.cleaner, value > 0.5f);
+            return true;
+        }
+    }
+
+    if (id == "breathSens")
+    {
+        processor.setBreathSensitivity (value);
+        return true;
+    }
+
+    return false;
+}
 } // namespace
 
 int main (int argc, char* argv[])
@@ -219,16 +262,17 @@ int main (int argc, char* argv[])
         }
 
         const auto id = argument.upToFirstOccurrenceOf ("=", false, false);
+        const float value = argument.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
         auto* parameter = processor.getState().getParameter (id);
 
-        if (parameter == nullptr || ! argument.contains ("="))
+        if (! argument.contains ("=") || (parameter == nullptr && ! setLocalSetting (processor, id, value)))
         {
             std::cerr << text ("réglage inconnu : ") << argument << "\n";
             return 2;
         }
 
-        const float value = argument.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
-        parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+        if (parameter != nullptr)
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     }
 
     // Through the plugin, block by block, as a host would.
@@ -250,7 +294,8 @@ int main (int argc, char* argv[])
 
     juce::AudioBuffer<float> block (channels, blockSize);
     juce::MidiBuffer midi;
-    float strongestReduction = 0.0f;
+    float strongestReduction = 0.0f, strongestPopReduction = 0.0f, strongestBreathReduction = 0.0f;
+    int blocksWithMouthClick = 0;
     const double started = juce::Time::getMillisecondCounterHiRes();
 
     // The sound comes out `latency` samples late: what is written is lined
@@ -264,7 +309,11 @@ int main (int argc, char* argv[])
                 block.copyFrom (ch, 0, input.samples, ch, position, juce::jmin (blockSize, length - position));
 
         processor.processBlock (block, midi);
-        strongestReduction = juce::jmax (strongestReduction, processor.getSignalPath().readDeEsserReductionDb());
+        auto& path = processor.getSignalPath();
+        strongestReduction = juce::jmax (strongestReduction, path.readDeEsserReductionDb());
+        strongestPopReduction = juce::jmax (strongestPopReduction, path.readPopReductionDb());
+        strongestBreathReduction = juce::jmax (strongestBreathReduction, path.readBreathReductionDb());
+        blocksWithMouthClick += path.readMouthClick() ? 1 : 0;
 
         const int from = juce::jmax (0, latency - position);
         const int to = juce::jmin (blockSize, length + latency - position);
@@ -304,6 +353,10 @@ int main (int argc, char* argv[])
               << text ("crête sortie : ") << oneDecimal (peakDb (output)) << " dB\n"
               << text ("gamme entendue : ") << describe (processor.getSignalPath().getKeyEstimate(), locked) << "\n"
               << text ("réduction de-esser max : ") << oneDecimal (strongestReduction) << " dB\n"
+              << text ("réduction anti-pop max : ") << oneDecimal (strongestPopReduction) << " dB\n"
+              << text ("réduction respirations max : ") << oneDecimal (strongestBreathReduction) << " dB\n"
+              << text ("bruits de bouche : effacés dans ") << blocksWithMouthClick << " bloc" << (blocksWithMouthClick > 1 ? "s" : "")
+              << " de " << blockSize << text (" échantillons\n")
               << text ("écart moyen au demi-ton avant : ") << oneDecimal (meanCentsOffSemitone (input)) << " cents\n"
               << text ("écart moyen au demi-ton après : ") << oneDecimal (meanCentsOffSemitone (output)) << " cents\n"
               << "grains en retard : " << processor.getSignalPath().getLateGrainCount() << "\n";

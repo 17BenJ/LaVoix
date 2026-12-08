@@ -12,6 +12,12 @@ const juce::Identifier stateVersionProperty { "stateVersion" };
 const juce::Identifier customNotesProperty { "customNotes" };
 const juce::Identifier selectedEffectProperty { "selectedEffect" };
 const juce::Identifier editorWidthProperty { "editorWidth" };
+const juce::Identifier popOnProperty { "popOn" };
+const juce::Identifier breathOnProperty { "breathOn" };
+const juce::Identifier mouthOnProperty { "mouthOn" };
+const juce::Identifier breathSensitivityProperty { "breathSens" };
+const juce::Identifier selectedCleanerProperty { "selectedCleaner" };
+const juce::Identifier parameterType { "PARAM" };
 const juce::Identifier parameterIdProperty { "id" };
 const juce::Identifier parameterValueProperty { "value" };
 
@@ -49,6 +55,9 @@ LaVoixProcessor::LaVoixProcessor()
     voice.tuneLock = state.getRawParameterValue (ParamIDs::tuneLock);
     voice.tuneKey = state.getRawParameterValue (ParamIDs::tuneKey);
     voice.tuneScale = state.getRawParameterValue (ParamIDs::tuneScale);
+    voice.popAmount = state.getRawParameterValue (ParamIDs::popAmount);
+    voice.breathAmount = state.getRawParameterValue (ParamIDs::breathAmount);
+    voice.mouthSensitivity = state.getRawParameterValue (ParamIDs::mouthSens);
 
     startTimerHz (lockWatchHz);
 }
@@ -170,6 +179,17 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
                                            (scales::Type) juce::roundToInt (voice.tuneScale->load()),
                                            (scales::Mask) getCustomNotes());
 
+    settings.popOn = ! bypassed && cleanerOn[(size_t) Cleaner::antiPop].load();
+    settings.popListen = cleanerListening[(size_t) Cleaner::antiPop].load();
+    settings.popAmount = 0.01f * voice.popAmount->load();
+    settings.breathOn = ! bypassed && cleanerOn[(size_t) Cleaner::breaths].load();
+    settings.breathListen = cleanerListening[(size_t) Cleaner::breaths].load();
+    settings.breathAmount = 0.01f * voice.breathAmount->load();
+    settings.breathSensitivity = 0.01f * breathSensitivity.load();
+    settings.mouthOn = ! bypassed && cleanerOn[(size_t) Cleaner::mouth].load();
+    settings.mouthListen = cleanerListening[(size_t) Cleaner::mouth].load();
+    settings.mouthSensitivity = 0.01f * voice.mouthSensitivity->load();
+
     signalPath.process (buffer.getArrayOfWritePointers(), numChannels, numSamples, settings);
 
     // The output gain set now is for the sound that comes in now: what
@@ -283,6 +303,68 @@ void LaVoixProcessor::setCustomNotes (int mask)
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
+//==============================================================================
+bool LaVoixProcessor::isCleanerOn (Cleaner cleaner) const noexcept
+{
+    return cleaner == Cleaner::deEsser ? plainValue (ParamIDs::deessOn) > 0.5f
+                                       : cleanerOn[(size_t) cleaner].load();
+}
+
+void LaVoixProcessor::setCleanerOn (Cleaner cleaner, bool on)
+{
+    if (cleaner == Cleaner::deEsser)
+    {
+        setPlainValue (ParamIDs::deessOn, on ? 1.0f : 0.0f);
+        return;
+    }
+
+    // Saved with the project without being a parameter: the host has to be
+    // told that the project has changed.
+    if (cleanerOn[(size_t) cleaner].exchange (on) != on)
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+bool LaVoixProcessor::isCleanerListening (Cleaner cleaner) const noexcept
+{
+    return cleaner == Cleaner::deEsser ? plainValue (ParamIDs::deessListen) > 0.5f
+                                       : cleanerListening[(size_t) cleaner].load();
+}
+
+void LaVoixProcessor::setCleanerListening (Cleaner cleaner, bool on)
+{
+    const auto set = [this] (Cleaner which, bool listening)
+    {
+        if (which == Cleaner::deEsser)
+            setPlainValue (ParamIDs::deessListen, listening ? 1.0f : 0.0f);
+        else
+            cleanerListening[(size_t) which].store (listening);
+    };
+
+    // One at a time: with two, one would hear what neither removes.
+    if (on)
+        for (int other = 0; other < numCleaners; ++other)
+            if (other != (int) cleaner)
+                set ((Cleaner) other, false);
+
+    set (cleaner, on);
+}
+
+void LaVoixProcessor::setBreathSensitivity (float percent)
+{
+    if (! std::isfinite (percent))
+        return;
+
+    const float wanted = juce::jlimit (0.0f, 100.0f, percent);
+
+    if (! juce::exactlyEqual (breathSensitivity.exchange (wanted), wanted))
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+void LaVoixProcessor::setSelectedCleaner (int index) noexcept
+{
+    selectedCleaner.store (juce::jlimit (0, numCleaners - 1, index));
+}
+
 void LaVoixProcessor::setSelectedEffect (int index) noexcept
 {
     selectedEffect.store (juce::jlimit (0, lastEffectIndex, index));
@@ -305,6 +387,11 @@ void LaVoixProcessor::getStateInformation (juce::MemoryBlock& destData)
     tree.setProperty (customNotesProperty, getCustomNotes(), nullptr);
     tree.setProperty (selectedEffectProperty, getSelectedEffect(), nullptr);
     tree.setProperty (editorWidthProperty, getEditorWidth(), nullptr);
+    tree.setProperty (popOnProperty, isCleanerOn (Cleaner::antiPop), nullptr);
+    tree.setProperty (breathOnProperty, isCleanerOn (Cleaner::breaths), nullptr);
+    tree.setProperty (mouthOnProperty, isCleanerOn (Cleaner::mouth), nullptr);
+    tree.setProperty (breathSensitivityProperty, getBreathSensitivity(), nullptr);
+    tree.setProperty (selectedCleanerProperty, getSelectedCleaner(), nullptr);
 
     if (const auto xml = tree.createXml())
         copyXmlToBinary (*xml, destData);
@@ -322,7 +409,7 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (xml == nullptr || ! xml->hasTagName (stateType))
         return;
 
-    const auto tree = juce::ValueTree::fromXml (*xml);
+    auto tree = juce::ValueTree::fromXml (*xml);
 
     if (! tree.isValid())
         return;
@@ -331,6 +418,24 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
     customNotes.store (savedNotes != 0 ? savedNotes : allNotes);
     setSelectedEffect ((int) tree.getProperty (selectedEffectProperty, 0));
     setEditorWidth ((int) tree.getProperty (editorWidthProperty, defaultEditorWidth));
+
+    // The three cleaners that came after the de-esser: a project saved
+    // before they existed has none of this, and must sound as it did. They
+    // stay off there, and never come back listening.
+    cleanerOn[(size_t) Cleaner::antiPop].store ((bool) tree.getProperty (popOnProperty, false));
+    cleanerOn[(size_t) Cleaner::breaths].store ((bool) tree.getProperty (breathOnProperty, false));
+    cleanerOn[(size_t) Cleaner::mouth].store ((bool) tree.getProperty (mouthOnProperty, false));
+
+    for (auto& listening : cleanerListening)
+        listening.store (false);
+
+    const auto savedSensitivity = tree.getProperty (breathSensitivityProperty).toString();
+    breathSensitivity.store (isReadableNumber (savedSensitivity)
+                                 ? juce::jlimit (0.0f, 100.0f, savedSensitivity.getFloatValue())
+                                 : defaultBreathSensitivity);
+
+    const auto savedCleaner = tree.getProperty (selectedCleanerProperty).toString();
+    setSelectedCleaner (isReadableNumber (savedCleaner) ? savedCleaner.getIntValue() : 0);
 
     // A setting that cannot be read (a project edited by hand, a damaged
     // file) goes back to its default instead of to zero.
@@ -342,6 +447,21 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (auto* parameter = state.getParameter (child[parameterIdProperty].toString()))
             if (! isReadableNumber (child[parameterValueProperty].toString()))
                 child.setProperty (parameterValueProperty, parameter->convertFrom0to1 (parameter->getDefaultValue()), nullptr);
+    }
+
+    // A setting the project does not have (it was saved before the setting
+    // existed) goes to its default too, not to wherever it stood.
+    for (const char* id : ParamIDs::all)
+    {
+        auto* parameter = state.getParameter (id);
+
+        if (parameter == nullptr || tree.getChildWithProperty (parameterIdProperty, id).isValid())
+            continue;
+
+        juce::ValueTree missing (parameterType);
+        missing.setProperty (parameterIdProperty, id, nullptr);
+        missing.setProperty (parameterValueProperty, parameter->convertFrom0to1 (parameter->getDefaultValue()), nullptr);
+        tree.appendChild (missing, nullptr);
     }
 
     state.replaceState (tree);

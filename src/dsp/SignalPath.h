@@ -1,6 +1,9 @@
 #pragma once
 
+#include "AntiPop.h"
+#include "BreathControl.h"
 #include "DeEsser.h"
+#include "MouthCleaner.h"
 #include "PitchCorrector.h"
 #include "PitchHistory.h"
 #include "PitchShifter.h"
@@ -14,14 +17,18 @@
 #include <vector>
 
 /** Everything the voice goes through, in order: the analysis that listens
-    to it, a wait, the de-esser, then the autotune.
+    to it, a wait, the three cleaners (pops, mouth noises, breaths), the
+    de-esser, then the autotune.
 
-    The analysis hears the sound as it comes in. The sound itself then
+    The analysis hears the sound as it comes in, and so do the cleaners:
+    that is where they find what they are after. The sound itself then
     waits getForesightSamples() before anything is done to it, so that what
-    works on it can know what comes next. The de-esser and the autotune
-    stand at the end of the wait and count time from there: they read the
-    analysis as it was when their sound came in, and the settings as they
-    were then. A knob turned now acts on the sound that comes in now.
+    works on it knows what comes next: a cleaner has made up its mind about
+    a noise before the first sample of it comes out of the wait. The
+    de-esser and the autotune stand at the end of the wait and count time
+    from there: they read the analysis as it was when their sound came in.
+    Everything works with the settings as they were when its sound came in:
+    a knob turned now acts on the sound that comes in now.
 
     Whatever is switched on, the sound comes out getLatencySamples() late,
     and with everything switched off it comes out exactly as it went in. */
@@ -40,6 +47,15 @@ public:
             listening, and correct to the nearest semitone until it is sure. */
         bool scaleLocked = false;
         scales::Mask lockedMask = scales::allNotes;
+
+        // The three cleaners. All off: a path left alone is the de-esser
+        // and the autotune, as before there were any.
+        bool popOn = false, popListen = false;
+        float popAmount = 0.5f; // 0..1
+        bool mouthOn = false, mouthListen = false;
+        float mouthSensitivity = 0.5f; // 0..1
+        bool breathOn = false, breathListen = false;
+        float breathAmount = 0.4f, breathSensitivity = 0.5f; // 0..1
 
         bool operator== (const Settings& other) const noexcept;
     };
@@ -68,6 +84,13 @@ public:
 
     /** The strongest reduction the de-esser applied since the last call, in dB. */
     float readDeEsserReductionDb() noexcept { return reductionDb.exchange (0.0f, std::memory_order_relaxed); }
+
+    /** The same for the anti-pop and for the breaths. */
+    float readPopReductionDb() noexcept { return popReductionDb.exchange (0.0f, std::memory_order_relaxed); }
+    float readBreathReductionDb() noexcept { return breathReductionDb.exchange (0.0f, std::memory_order_relaxed); }
+
+    /** Whether a mouth noise was being erased since the last call. */
+    bool readMouthClick() noexcept { return mouthClick.exchange (false, std::memory_order_relaxed); }
 
     /** The scale heard so far. */
     KeyDetector::Estimate getKeyEstimate() const noexcept;
@@ -119,8 +142,9 @@ private:
     double rate = 0.0;
     int channels = 0;
     int latency = 0;
-    int foresight = 0; // the wait before the de-esser and the autotune
-    int tail = 0;      // what is left to wait after them to make `latency`
+    int foresight = 0;  // the wait before the de-esser and the autotune
+    int mouthDelay = 0; // the part of it that the sound spends inside the mouth cleaner
+    int tail = 0;       // what is left to wait after them to make `latency`
 
     // Input time: samples taken in since prepare() or reset().
     std::int64_t clock = 0;
@@ -130,6 +154,12 @@ private:
     Wait sibilanceWait, sibilantHzWait;
     Timeline<Settings> settingsThen;
     bool settingsKnown = false;
+
+    // Listening as the sound comes in, working on it as it leaves the wait
+    AntiPop antiPop;
+    MouthCleaner mouth;
+    BreathControl breaths;
+    bool cleanersSettled = false; // false: start on the switches' positions, without a fade
 
     // At the end of the wait
     DeEsser deEsser;
@@ -154,7 +184,8 @@ private:
     // What the other threads may read or ask
     std::atomic<bool> restartRequested { false };
     std::atomic<std::uint32_t> publishedKey { 0 };
-    std::atomic<float> reductionDb { 0.0f };
+    std::atomic<float> reductionDb { 0.0f }, popReductionDb { 0.0f }, breathReductionDb { 0.0f };
+    std::atomic<bool> mouthClick { false };
     std::atomic<float> sungNote { -1.0f }, targetNote { -1.0f };
     std::atomic<int> lateGrains { 0 };
 

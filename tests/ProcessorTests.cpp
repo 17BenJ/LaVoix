@@ -3,11 +3,15 @@
 #include "support/Measure.h"
 #include "TestHelpers.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <limits>
 
+using Catch::Approx;
 using testing::delayed;
+using testing::getParam;
 using testing::identical;
 using testing::makeLayout;
 using testing::makeNoise;
@@ -17,12 +21,75 @@ using testing::setParam;
 
 namespace
 {
-/** De-esser and autotune off: the plugin must then only delay the sound. */
+using Cleaner = LaVoixProcessor::Cleaner;
+constexpr Cleaner allCleaners[] = { Cleaner::deEsser, Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth };
+constexpr Cleaner newCleaners[] = { Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth };
+
+/** Every cleaner and the autotune off: the plugin must then only delay the sound. */
 void switchModulesOff (LaVoixProcessor& processor)
 {
     setParam (processor, ParamIDs::deessOn, 0.0f);
     setParam (processor, ParamIDs::tuneOn, 0.0f);
+
+    for (const auto cleaner : newCleaners)
+        processor.setCleanerOn (cleaner, false);
 }
+
+juce::MemoryBlock saved (LaVoixProcessor& processor)
+{
+    juce::MemoryBlock block;
+    processor.getStateInformation (block);
+    return block;
+}
+
+void load (LaVoixProcessor& processor, const juce::MemoryBlock& block)
+{
+    processor.setStateInformation (block.getData(), (int) block.getSize());
+}
+
+/** A project as stage 2 saved it: version 1, none of the cleaning settings. */
+juce::MemoryBlock savedByStage2 (LaVoixProcessor& processor)
+{
+    const auto block = saved (processor);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize());
+    REQUIRE (xml != nullptr);
+    xml->setAttribute ("stateVersion", 1);
+
+    for (const char* property : { "popOn", "breathOn", "mouthOn", "breathSens", "selectedCleaner" })
+    {
+        REQUIRE (xml->hasAttribute (property));
+        xml->removeAttribute (property);
+    }
+
+    int removed = 0;
+
+    for (const char* id : { "popAmount", "breathAmount", "mouthSens" })
+        if (auto* child = xml->getChildByAttribute ("id", id))
+        {
+            xml->removeChildElement (child, true);
+            ++removed;
+        }
+
+    REQUIRE (removed == 3);
+
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary (*xml, old);
+    return old;
+}
+
+/** Counts what the plugin tells the host about its state. */
+struct HostEars final : juce::AudioProcessorListener
+{
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
+    {
+        if (details.nonParameterStateChanged)
+            ++stateChanges;
+    }
+
+    int stateChanges = 0;
+};
 } // namespace
 
 TEST_CASE ("le processeur s'appelle LaVoix", "[processor]")
@@ -143,4 +210,233 @@ TEST_CASE ("un tampon avec moins de canaux que la disposition est traité sans r
     // And a block with no channel at all is simply left alone.
     juce::AudioBuffer<float> nothing (0, 256);
     processor.processBlock (nothing, midi);
+}
+
+//==============================================================================
+// The cleaning column: four cleaners, of which three keep part of their
+// settings outside the automatable parameters.
+
+TEST_CASE ("plugin neuf : les quatre nettoyages allumés, aucune Écoute", "[processor]")
+{
+    LaVoixProcessor processor;
+
+    for (const auto cleaner : allCleaners)
+    {
+        INFO ("nettoyage " << (int) cleaner);
+        CHECK (processor.isCleanerOn (cleaner));
+        CHECK_FALSE (processor.isCleanerListening (cleaner));
+    }
+
+    CHECK (processor.getBreathSensitivity() == Approx (50.0f));
+    CHECK (processor.getSelectedCleaner() == 0);
+    CHECK (LaVoixProcessor::numCleaners == 4);
+}
+
+TEST_CASE ("les réglages du nettoyage sont sauvegardés avec le projet", "[processor]")
+{
+    struct Case { bool pop, breaths, mouth; float sensitivity; int line; };
+
+    for (const auto& wanted : { Case { false, true, false, 73.0f, 2 }, Case { true, false, true, 8.0f, 3 } })
+    {
+        INFO ("pop " << wanted.pop << ", respirations " << wanted.breaths << ", bouche " << wanted.mouth);
+        LaVoixProcessor source;
+        source.setCleanerOn (Cleaner::antiPop, wanted.pop);
+        source.setCleanerOn (Cleaner::breaths, wanted.breaths);
+        source.setCleanerOn (Cleaner::mouth, wanted.mouth);
+        source.setBreathSensitivity (wanted.sensitivity);
+        source.setSelectedCleaner (wanted.line);
+        source.setCleanerListening (Cleaner::breaths, true);
+        setParam (source, ParamIDs::popAmount, 81.0f);
+        setParam (source, ParamIDs::breathAmount, 12.0f);
+        setParam (source, ParamIDs::mouthSens, 64.0f);
+
+        LaVoixProcessor restored;
+        restored.setCleanerListening (Cleaner::mouth, true);
+        load (restored, saved (source));
+
+        CHECK (restored.isCleanerOn (Cleaner::antiPop) == wanted.pop);
+        CHECK (restored.isCleanerOn (Cleaner::breaths) == wanted.breaths);
+        CHECK (restored.isCleanerOn (Cleaner::mouth) == wanted.mouth);
+        CHECK (restored.isCleanerOn (Cleaner::deEsser));
+        CHECK (restored.getBreathSensitivity() == Approx (wanted.sensitivity));
+        CHECK (restored.getSelectedCleaner() == wanted.line);
+        CHECK (getParam (restored, ParamIDs::popAmount) == Approx (81.0f).margin (0.01));
+        CHECK (getParam (restored, ParamIDs::breathAmount) == Approx (12.0f).margin (0.01));
+        CHECK (getParam (restored, ParamIDs::mouthSens) == Approx (64.0f).margin (0.01));
+
+        // A project never reopens in Écoute: one would hear only noises.
+        for (const auto cleaner : newCleaners)
+            CHECK_FALSE (restored.isCleanerListening (cleaner));
+    }
+}
+
+TEST_CASE ("un projet de l'étape 2 se rouvre comme il sonnait : les trois nouveaux nettoyages éteints", "[processor]")
+{
+    LaVoixProcessor stage2;
+    setParam (stage2, ParamIDs::tuneSpeed, 12.0f);
+    setParam (stage2, ParamIDs::deessAmount, 77.0f);
+    const auto project = savedByStage2 (stage2);
+
+    // Into a plugin whose cleaning settings have all been moved.
+    LaVoixProcessor processor;
+    setParam (processor, ParamIDs::popAmount, 80.0f);
+    setParam (processor, ParamIDs::breathAmount, 90.0f);
+    setParam (processor, ParamIDs::mouthSens, 10.0f);
+    processor.setBreathSensitivity (20.0f);
+    processor.setSelectedCleaner (3);
+    load (processor, project);
+
+    for (const auto cleaner : newCleaners)
+    {
+        INFO ("nettoyage " << (int) cleaner);
+        CHECK_FALSE (processor.isCleanerOn (cleaner));
+        CHECK_FALSE (processor.isCleanerListening (cleaner));
+    }
+
+    CHECK (processor.isCleanerOn (Cleaner::deEsser));
+    CHECK (getParam (processor, ParamIDs::tuneSpeed) == Approx (12.0f).margin (0.01));
+    CHECK (getParam (processor, ParamIDs::deessAmount) == Approx (77.0f).margin (0.01));
+    CHECK (getParam (processor, ParamIDs::popAmount) == Approx (50.0f));
+    CHECK (getParam (processor, ParamIDs::breathAmount) == Approx (40.0f));
+    CHECK (getParam (processor, ParamIDs::mouthSens) == Approx (50.0f));
+    CHECK (processor.getBreathSensitivity() == Approx (50.0f));
+    CHECK (processor.getSelectedCleaner() == 0);
+
+    // Saved again, it is a project of today: what is switched on then stays on.
+    processor.setCleanerOn (Cleaner::breaths, true);
+    LaVoixProcessor again;
+    load (again, saved (processor));
+    CHECK (again.isCleanerOn (Cleaner::breaths));
+    CHECK_FALSE (again.isCleanerOn (Cleaner::antiPop));
+    CHECK_FALSE (again.isCleanerOn (Cleaner::mouth));
+}
+
+TEST_CASE ("une seule Écoute à la fois dans le nettoyage", "[processor]")
+{
+    LaVoixProcessor processor;
+
+    const auto listening = [&processor]
+    {
+        int mask = 0;
+
+        for (const auto cleaner : allCleaners)
+            mask |= processor.isCleanerListening (cleaner) ? 1 << (int) cleaner : 0;
+
+        return mask;
+    };
+
+    processor.setCleanerListening (Cleaner::antiPop, true);
+    CHECK (listening() == 1 << (int) Cleaner::antiPop);
+
+    // The de-esser's is its parameter, as before.
+    processor.setCleanerListening (Cleaner::deEsser, true);
+    CHECK (listening() == 1 << (int) Cleaner::deEsser);
+    CHECK (getParam (processor, ParamIDs::deessListen) == Approx (1.0f));
+
+    processor.setCleanerListening (Cleaner::mouth, true);
+    CHECK (listening() == 1 << (int) Cleaner::mouth);
+    CHECK (getParam (processor, ParamIDs::deessListen) == Approx (0.0f));
+
+    processor.setCleanerListening (Cleaner::breaths, true);
+    CHECK (listening() == 1 << (int) Cleaner::breaths);
+
+    // Switching one off switches nothing else on.
+    processor.setCleanerListening (Cleaner::breaths, false);
+    CHECK (listening() == 0);
+
+    // Switching off one that is not listening leaves the one that is.
+    processor.setCleanerListening (Cleaner::antiPop, true);
+    processor.setCleanerListening (Cleaner::mouth, false);
+    CHECK (listening() == 1 << (int) Cleaner::antiPop);
+
+    // The host can set the de-esser's by itself (automation): it is read as it is.
+    setParam (processor, ParamIDs::deessListen, 1.0f);
+    CHECK (processor.isCleanerListening (Cleaner::deEsser));
+}
+
+TEST_CASE ("l'interrupteur du de-esser reste son paramètre", "[processor]")
+{
+    LaVoixProcessor processor;
+    processor.setCleanerOn (Cleaner::deEsser, false);
+    CHECK (getParam (processor, ParamIDs::deessOn) == Approx (0.0f));
+    CHECK_FALSE (processor.isCleanerOn (Cleaner::deEsser));
+
+    setParam (processor, ParamIDs::deessOn, 1.0f);
+    CHECK (processor.isCleanerOn (Cleaner::deEsser));
+
+    // The three others are not touched by it.
+    for (const auto cleaner : newCleaners)
+        CHECK (processor.isCleanerOn (cleaner));
+}
+
+TEST_CASE ("changer un réglage du nettoyage prévient l'hôte que le projet a changé", "[processor]")
+{
+    LaVoixProcessor processor;
+    HostEars ears;
+    processor.addListener (&ears);
+
+    int expected = 0;
+
+    for (const auto cleaner : newCleaners)
+    {
+        INFO ("nettoyage " << (int) cleaner);
+        processor.setCleanerOn (cleaner, false);
+        CHECK (ears.stateChanges == ++expected);
+
+        // Nothing changed: nothing to tell.
+        processor.setCleanerOn (cleaner, false);
+        CHECK (ears.stateChanges == expected);
+
+        processor.setCleanerOn (cleaner, true);
+        CHECK (ears.stateChanges == ++expected);
+    }
+
+    processor.setBreathSensitivity (30.0f);
+    CHECK (ears.stateChanges == ++expected);
+    processor.setBreathSensitivity (30.0f);
+    CHECK (ears.stateChanges == expected);
+
+    processor.removeListener (&ears);
+}
+
+TEST_CASE ("réglages du nettoyage hors limites : ramenés dans leurs limites", "[processor]")
+{
+    LaVoixProcessor processor;
+
+    processor.setBreathSensitivity (-5.0f);
+    CHECK (processor.getBreathSensitivity() == Approx (0.0f));
+    processor.setBreathSensitivity (250.0f);
+    CHECK (processor.getBreathSensitivity() == Approx (100.0f));
+    processor.setBreathSensitivity (42.0f);
+    processor.setBreathSensitivity (std::numeric_limits<float>::quiet_NaN());
+    CHECK (processor.getBreathSensitivity() == Approx (42.0f));
+
+    processor.setSelectedCleaner (-3);
+    CHECK (processor.getSelectedCleaner() == 0);
+    processor.setSelectedCleaner (12);
+    CHECK (processor.getSelectedCleaner() == 3);
+
+    // The same from a project edited by hand.
+    const auto block = saved (processor);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize());
+    REQUIRE (xml != nullptr);
+    xml->setAttribute ("breathSens", 900);
+    xml->setAttribute ("selectedCleaner", 77);
+    juce::MemoryBlock edited;
+    juce::AudioProcessor::copyXmlToBinary (*xml, edited);
+
+    LaVoixProcessor fromEdited;
+    load (fromEdited, edited);
+    CHECK (fromEdited.getBreathSensitivity() == Approx (100.0f));
+    CHECK (fromEdited.getSelectedCleaner() == 3);
+
+    xml->setAttribute ("breathSens", "beaucoup");
+    xml->setAttribute ("selectedCleaner", "la bouche");
+    juce::MemoryBlock unreadable;
+    juce::AudioProcessor::copyXmlToBinary (*xml, unreadable);
+
+    LaVoixProcessor fromUnreadable;
+    load (fromUnreadable, unreadable);
+    CHECK (fromUnreadable.getBreathSensitivity() == Approx (50.0f));
+    CHECK (fromUnreadable.getSelectedCleaner() == 0);
 }

@@ -7,6 +7,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <array>
+#include <atomic>
+
 /** The LaVoix audio processor: owns the signal path and everything a host
     needs to load, play and save the plugin. */
 class LaVoixProcessor final : public juce::AudioProcessor,
@@ -80,8 +83,34 @@ public:
     LevelMeter& getInputMeter() noexcept { return inputMeter; }
     LevelMeter& getOutputMeter() noexcept { return outputMeter; }
 
-    /** The de-esser and the autotune, and what they report to the window. */
+    /** The cleaners, the de-esser and the autotune, and what they report to the window. */
     SignalPath& getSignalPath() noexcept { return signalPath; }
+
+    //==========================================================================
+    /** The four lines of the cleaning column, in the order the window shows
+        them. The de-esser's switch and its Écoute are parameters, as they
+        always were. The three others keep theirs here: saved with the
+        project (the switches) but not automatable, the host having no
+        room left for them. */
+    enum class Cleaner { deEsser = 0, antiPop, breaths, mouth };
+    static constexpr int numCleaners = 4;
+
+    bool isCleanerOn (Cleaner cleaner) const noexcept;
+    void setCleanerOn (Cleaner cleaner, bool on);
+
+    /** Écoute: hear only what a cleaner removes. One at a time: switching
+        one on switches the three others off. Never saved. */
+    bool isCleanerListening (Cleaner cleaner) const noexcept;
+    void setCleanerListening (Cleaner cleaner, bool on);
+
+    /** What the breath control takes for a breath, 0 to 100. Saved with the
+        project, not automatable. */
+    float getBreathSensitivity() const noexcept { return breathSensitivity.load(); }
+    void setBreathSensitivity (float percent);
+
+    /** Which cleaner has its settings shown in the window (0-3). */
+    int getSelectedCleaner() const noexcept { return selectedCleaner.load(); }
+    void setSelectedCleaner (int index) noexcept;
 
     /** Message thread. Switches the autotune from Écoute to Verrou. With
         `copyDetected`, the scale heard so far (if any) first becomes the
@@ -95,7 +124,8 @@ public:
 
 private:
     static constexpr int allNotes = 0xFFF;
-    static constexpr int stateVersion = 1;
+    static constexpr int stateVersion = 2;
+    static constexpr float defaultBreathSensitivity = 50.0f;
     static constexpr int lastEffectIndex = 9;
     static constexpr double gainSmoothingSeconds = 0.02;
 
@@ -112,6 +142,12 @@ private:
     std::atomic<int> customNotes { allNotes };
     std::atomic<int> selectedEffect { 0 };
     std::atomic<int> editorWidth { defaultEditorWidth };
+
+    // The cleaners' own settings, [0] unused: the de-esser's are parameters.
+    std::array<std::atomic<bool>, numCleaners> cleanerOn { { { true }, { true }, { true }, { true } } };
+    std::array<std::atomic<bool>, numCleaners> cleanerListening { { { false }, { false }, { false }, { false } } };
+    std::atomic<float> breathSensitivity { defaultBreathSensitivity };
+    std::atomic<int> selectedCleaner { 0 };
 
     std::atomic<float>* inGainDb = nullptr;
     std::atomic<float>* outGainDb = nullptr;
@@ -134,6 +170,7 @@ private:
                            *deEsserSoftness = nullptr;
         std::atomic<float> *tuneOn = nullptr, *tuneSpeed = nullptr, *tuneHumanize = nullptr, *tuneAmount = nullptr,
                            *tuneLock = nullptr, *tuneKey = nullptr, *tuneScale = nullptr;
+        std::atomic<float> *popAmount = nullptr, *breathAmount = nullptr, *mouthSensitivity = nullptr;
     };
 
     VoiceValues voice;

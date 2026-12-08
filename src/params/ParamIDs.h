@@ -98,8 +98,13 @@ inline constexpr const char* rvbDecay = "rvbDecay";
 inline constexpr const char* rvbShimmer = "rvbShimmer";
 inline constexpr const char* rvbMix = "rvbMix";
 
+// Nettoyage (added after the others: the order above is in saved projects)
+inline constexpr const char* popAmount = "popAmount";
+inline constexpr const char* breathAmount = "breathAmount";
+inline constexpr const char* mouthSens = "mouthSens";
+
 /** Every parameter, in the order the host lists them. */
-inline constexpr std::array<const char*, 60> all {
+inline constexpr std::array<const char*, 63> all {
     inGain, outGain,
     deessOn, deessAmount, deessSoft, deessListen,
     tuneOn, tuneSpeed, tuneHuman, tuneAmount, tuneKey, tuneScale, tuneLock,
@@ -112,6 +117,7 @@ inline constexpr std::array<const char*, 60> all {
     stutOn, stutMode, stutDiv, stutTrig,
     revOn, revLen, revMix,
     dlyOn, dlyDiv, dlyFb, dlyFilter, dlyPing, dlyThrow, dlyMix,
-    rvbOn, rvbSize, rvbDecay, rvbShimmer, rvbMix
+    rvbOn, rvbSize, rvbDecay, rvbShimmer, rvbMix,
+    popAmount, breathAmount, mouthSens
 };
 } // namespace ParamIDs

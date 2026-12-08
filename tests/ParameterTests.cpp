@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <iterator>
 #include <set>
 
 using Catch::Approx;
@@ -50,12 +51,86 @@ juce::MemoryBlock asStateBlock (const juce::XmlElement& xml)
 }
 } // namespace
 
-TEST_CASE ("60 paramètres, 64 au plus", "[params]")
+TEST_CASE ("63 paramètres, 64 au plus", "[params]")
 {
     LaVoixProcessor processor;
-    CHECK (processor.getParameters().size() == 60);
+    CHECK (processor.getParameters().size() == 63);
     CHECK (processor.getParameters().size() <= 64);
-    CHECK (ParamIDs::all.size() == 60);
+    CHECK (ParamIDs::all.size() == 63);
+}
+
+TEST_CASE ("les 60 paramètres de l'étape 2 n'ont pas bougé : identifiants, ordre, valeurs par défaut", "[params]")
+{
+    // Written out by hand: these identifiers and this order are in every
+    // project and every automation lane saved so far.
+    struct Known { const char* id; float defaultValue; };
+    static const Known stage2[] = {
+        { "inGain", 0.0f }, { "outGain", 0.0f },
+        { "deessOn", 1.0f }, { "deessAmount", 50.0f }, { "deessSoft", 50.0f }, { "deessListen", 0.0f },
+        { "tuneOn", 1.0f }, { "tuneSpeed", 50.0f }, { "tuneHuman", 50.0f }, { "tuneAmount", 100.0f },
+        { "tuneKey", 0.0f }, { "tuneScale", 0.0f }, { "tuneLock", 0.0f },
+        { "harmOn", 0.0f }, { "harm1Int", 5.0f }, { "harm2Int", 7.0f }, { "harm3Int", 0.0f },
+        { "harm1Lvl", 60.0f }, { "harm2Lvl", 40.0f }, { "harm3Lvl", 0.0f }, { "harmWidth", 70.0f },
+        { "dblOn", 0.0f }, { "dblAmount", 50.0f }, { "dblDetune", 10.0f }, { "dblWidth", 100.0f },
+        { "fmtOn", 0.0f }, { "fmtShift", 0.0f },
+        { "satOn", 0.0f }, { "satType", 0.0f }, { "satDrive", 30.0f }, { "satTone", 0.0f }, { "satMix", 100.0f },
+        { "lofiOn", 0.0f }, { "lofiBand", 60.0f }, { "lofiCrush", 20.0f }, { "lofiMix", 100.0f },
+        { "modOn", 0.0f }, { "modType", 0.0f }, { "modRate", 0.8f }, { "modDepth", 50.0f }, { "modMix", 50.0f },
+        { "stutOn", 0.0f }, { "stutMode", 0.0f }, { "stutDiv", 3.0f }, { "stutTrig", 0.0f },
+        { "revOn", 0.0f }, { "revLen", 1.0f }, { "revMix", 50.0f },
+        { "dlyOn", 0.0f }, { "dlyDiv", 2.0f }, { "dlyFb", 40.0f }, { "dlyFilter", 50.0f },
+        { "dlyPing", 1.0f }, { "dlyThrow", 1.0f }, { "dlyMix", 30.0f },
+        { "rvbOn", 0.0f }, { "rvbSize", 50.0f }, { "rvbDecay", 2.5f }, { "rvbShimmer", 0.0f }, { "rvbMix", 25.0f },
+    };
+
+    LaVoixProcessor processor;
+    const auto& parameters = processor.getParameters();
+    REQUIRE (std::size (stage2) == 60);
+    REQUIRE (parameters.size() >= 60);
+
+    for (size_t i = 0; i < std::size (stage2); ++i)
+    {
+        INFO ("paramètre " << i << " : " << stage2[i].id);
+        auto* withID = dynamic_cast<juce::RangedAudioParameter*> (parameters[(int) i]);
+        REQUIRE (withID != nullptr);
+        CHECK (withID->paramID == juce::String (stage2[i].id));
+        CHECK (juce::String (ParamIDs::all[i]) == juce::String (stage2[i].id));
+        CHECK (withID->convertFrom0to1 (withID->getDefaultValue()) == Approx (stage2[i].defaultValue).margin (1.0e-4));
+    }
+}
+
+TEST_CASE ("les trois réglages du nettoyage viennent à la suite", "[params]")
+{
+    struct Added { const char* id; const char* hostName; const char* label; float defaultValue; };
+    static const Added added[] = {
+        { "popAmount", "Anti-pop Quantité", "Quantité", 50.0f },
+        { "breathAmount", "Respirations Quantité", "Quantité", 40.0f },
+        { "mouthSens", "Bouche Sensibilité", "Sensibilité", 50.0f },
+    };
+
+    CHECK (juce::String (ParamIDs::popAmount) == "popAmount");
+    CHECK (juce::String (ParamIDs::breathAmount) == "breathAmount");
+    CHECK (juce::String (ParamIDs::mouthSens) == "mouthSens");
+
+    LaVoixProcessor processor;
+    const auto& parameters = processor.getParameters();
+    REQUIRE (parameters.size() == 63);
+
+    for (size_t i = 0; i < std::size (added); ++i)
+    {
+        INFO ("paramètre " << added[i].id);
+        auto* parameter = dynamic_cast<juce::RangedAudioParameter*> (parameters[60 + (int) i]);
+        REQUIRE (parameter != nullptr);
+        CHECK (parameter->paramID == juce::String (added[i].id));
+        CHECK (parameter->getName (64) == juce::String::fromUTF8 (added[i].hostName));
+        CHECK (parameterLabel (added[i].id) == juce::String::fromUTF8 (added[i].label));
+        CHECK (valueOf (processor, added[i].id) == Approx (added[i].defaultValue));
+        CHECK (parameter->convertFrom0to1 (0.0f) == Approx (0.0f));
+        CHECK (parameter->convertFrom0to1 (1.0f) == Approx (100.0f));
+        CHECK (parameter->getText (parameter->convertTo0to1 (37.0f), 64) == juce::String ("37"));
+        CHECK (parameter->getLabel() == juce::String ("%"));
+        CHECK (parameter->isAutomatable());
+    }
 }
 
 TEST_CASE ("identifiants uniques et tous présents", "[params]")
@@ -381,7 +456,7 @@ TEST_CASE ("état d'une version future : paramètres inconnus ignorés, connus c
     processor.setStateInformation (future.getData(), (int) future.getSize());
 
     CHECK (valueOf (processor, ParamIDs::tuneSpeed) == Approx (12.0f).margin (0.01));
-    CHECK (processor.getParameters().size() == 60);
+    CHECK (processor.getParameters().size() == 63);
 }
 
 TEST_CASE ("customNotes ne peut pas être nul", "[params]")

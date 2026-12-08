@@ -2,8 +2,11 @@
 #include "TestHelpers.h"
 #include "dsp/SignalPath.h"
 #include "dsp/Timing.h"
+#include "dsp/VoiceAnalyzer.h"
 #include "params/ParamIDs.h"
+#include "support/AllocationGuard.h"
 #include "support/Measure.h"
+#include "support/Noises.h"
 #include "support/Phrases.h"
 #include "support/Stage2Chain.h"
 #include "support/VoiceSynth.h"
@@ -13,6 +16,7 @@
 
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <vector>
 
 using Catch::Approx;
@@ -153,6 +157,181 @@ int firstBlockOver (LaVoixProcessor& processor, const juce::AudioBuffer<float>& 
 
     return -1;
 }
+//==============================================================================
+// The three cleaners in the plugin.
+
+using Cleaner = LaVoixProcessor::Cleaner;
+constexpr Cleaner newCleaners[] = { Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth };
+const int latency = timing::pluginLatencySamples (sampleRate);
+
+void softenEdges (juce::AudioBuffer<float>& sound, double seconds = 0.01)
+{
+    const int length = at (seconds);
+    sound.applyGainRamp (0, length, 0.0f, 1.0f);
+    sound.applyGainRamp (sound.getNumSamples() - length, length, 1.0f, 0.0f);
+}
+
+void addRoom (juce::AudioBuffer<float>& sound, float levelDbfs, juce::int64 seed = 91)
+{
+    juce::Random random (seed);
+    const float gain = juce::Decibels::decibelsToGain (levelDbfs) * std::sqrt (3.0f); // uniform noise: RMS = peak / sqrt (3)
+
+    for (int i = 0; i < sound.getNumSamples(); ++i)
+        sound.addSample (0, i, gain * (2.0f * random.nextFloat() - 1.0f));
+}
+
+juce::AudioBuffer<float> quiet (double seconds)
+{
+    juce::AudioBuffer<float> sound (1, at (seconds));
+    sound.clear();
+    return sound;
+}
+
+/** A breath `belowDb` under a sung "a", as loud as the tests sing it. */
+juce::AudioBuffer<float> breathUnderTheVoice (double seconds, double belowDb = 20.0, juce::uint32 seed = 1)
+{
+    const auto voice = heldNote (57.0, 0.5);
+    auto breath = synthBreath (sampleRate, seconds, 0.25f, seed);
+    breath.applyGain (juce::Decibels::decibelsToGain ((float) (levelDb (voice.getReadPointer (0), voice.getNumSamples()) - belowDb
+                                                                 - levelDb (breath.getReadPointer (0), breath.getNumSamples()))));
+    return breath;
+}
+
+/** A take with everything the cleaners are for: the demonstration phrase
+    with a pop right before its first note, then a breath in a silence, a
+    held note with a click on it, and a click alone. All in a quiet room. */
+struct Take
+{
+    static constexpr double phraseAt = 0.30;
+    static constexpr double popAt = 0.34, popLength = 0.05; // the first note starts at 0.40
+    static constexpr double breathAt = 6.70, breathLength = 0.40;
+    static constexpr double noteAt = 7.50, noteLength = 0.80;
+    static constexpr double clickOnNoteAt = 7.90, clickAloneAt = 8.70, clickLength = 0.004;
+    static constexpr double length = 9.20;
+
+    juce::AudioBuffer<float> sound; // one channel; `length`, then the time for all of it to come out
+};
+
+Take makeTake()
+{
+    Take take;
+    take.sound = quiet (Take::length + 0.3);
+    mixIn (take.sound, demoPhrase(), Take::phraseAt, sampleRate);
+
+    auto note = heldNote (57.0, Take::noteLength);
+    softenEdges (note);
+    mixIn (take.sound, note, Take::noteAt, sampleRate);
+    addRoom (take.sound, -80.0f);
+
+    mixIn (take.sound, synthPop (sampleRate, Take::popLength, 40.0, 120.0, 0.5f), Take::popAt, sampleRate);
+    mixIn (take.sound, breathUnderTheVoice (Take::breathLength), Take::breathAt, sampleRate);
+    mixIn (take.sound, synthClick (sampleRate, Take::clickLength, 4500.0, 0.2f), Take::clickOnNoteAt, sampleRate);
+    mixIn (take.sound, synthClick (sampleRate, Take::clickLength, 3000.0, 0.2f, 2), Take::clickAloneAt, sampleRate);
+    return take;
+}
+
+/** The plugin as a host runs it, on one channel, the three cleaners as
+    wanted and their Quantités all the way up. */
+struct Host
+{
+    explicit Host (bool cleanersOn, int blockSize = 480)
+    {
+        REQUIRE (prepare (processor, 1, 1, sampleRate, blockSize));
+
+        for (const auto cleaner : newCleaners)
+            processor.setCleanerOn (cleaner, cleanersOn);
+
+        set (ParamIDs::popAmount, 100.0f);
+        set (ParamIDs::breathAmount, 100.0f);
+    }
+
+    void set (const char* id, float value) { setParam (processor, id, value); }
+
+    /** De-esser and autotune off: what is left is the cleaners alone. */
+    void voiceOff()
+    {
+        set (ParamIDs::deessOn, 0.0f);
+        set (ParamIDs::tuneOn, 0.0f);
+    }
+
+    juce::AudioBuffer<float> play (const juce::AudioBuffer<float>& in, const std::vector<int>& blocks = { 480 },
+                                   const std::function<void (int)>& beforeBlock = nullptr)
+    {
+        return render (processor, in, 1, blocks, beforeBlock);
+    }
+
+    LaVoixProcessor processor;
+};
+
+/** The level of what came out for the stretch of the take between two instants. */
+double outLevelDb (const juce::AudioBuffer<float>& out, double from, double to)
+{
+    return levelDb (out.getReadPointer (0, at (from) + latency), at (to - from));
+}
+
+double outBandDb (const juce::AudioBuffer<float>& out, double from, double to, double lowHz, double highHz)
+{
+    return bandLevelDb (out.getReadPointer (0, at (from) + latency), at (to - from), sampleRate, lowHz, highHz);
+}
+
+/** True where `out` is, sample for sample, the take `latency` earlier. */
+bool sameAsItWentIn (const juce::AudioBuffer<float>& out, const juce::AudioBuffer<float>& in, double from, double to)
+{
+    for (int i = at (from); i < at (to); ++i)
+        if (! juce::exactlyEqual (out.getSample (0, i + latency), in.getSample (0, i)))
+            return false;
+
+    return true;
+}
+
+/** How far the sung notes are from the nearest semitone, on average, in cents. */
+double meanCentsOffSemitone (const juce::AudioBuffer<float>& sound)
+{
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    double sum = 0.0;
+    std::int64_t count = 0, framesSeen = 0;
+
+    for (int i = 0; i < sound.getNumSamples(); ++i)
+    {
+        analyzer.push (sound.getSample (0, i));
+
+        if (analyzer.getFrameCount() == framesSeen)
+            continue;
+
+        framesSeen = analyzer.getFrameCount();
+        const auto frame = analyzer.getFrameAt (analyzer.getNewestFrameTime());
+
+        if (frame.voiced && frame.frequencyHz > 0.0f && frame.clarity > 0.9f)
+        {
+            const double note = hzToMidi (frame.frequencyHz);
+            sum += 100.0 * std::abs (note - std::round (note));
+            ++count;
+        }
+    }
+
+    REQUIRE (count > 0);
+    return sum / (double) count;
+}
+
+float largestJump (const juce::AudioBuffer<float>& sound)
+{
+    float largest = 0.0f;
+
+    for (int i = 1; i < sound.getNumSamples(); ++i)
+        largest = juce::jmax (largest, std::abs (sound.getSample (0, i) - sound.getSample (0, i - 1)));
+
+    return largest;
+}
+
+bool allFinite (const juce::AudioBuffer<float>& sound)
+{
+    for (int i = 0; i < sound.getNumSamples(); ++i)
+        if (! std::isfinite (sound.getSample (0, i)))
+            return false;
+
+    return true;
+}
 } // namespace
 
 TEST_CASE ("modules de nettoyage absents : l'étape 2, plus tard", "[cleaning]")
@@ -271,6 +450,11 @@ TEST_CASE ("les gains agissent en face du son", "[cleaning]")
         setParam (processor, ParamIDs::deessOn, 0.0f);
         setParam (processor, ParamIDs::tuneOn, 0.0f);
 
+        // A level that jumps and then stands still is no voice: to the
+        // anti-pop it is a thump. The gains are what is looked at here.
+        for (const auto cleaner : newCleaners)
+            processor.setCleanerOn (cleaner, false);
+
         const auto out = render (processor, steady, 1, { 64 }, [&] (int block)
         {
             if (block == changeAt / 64)
@@ -346,4 +530,416 @@ TEST_CASE ("la barre du de-esser bouge quand le s sort", "[cleaning]")
     const int sibilantOut = at (0.5) + processor.getLatencySamples();
     CHECK (seen >= sibilantOut - at (0.06));
     CHECK (seen <= sibilantOut + at (0.05));
+}
+
+//==============================================================================
+TEST_CASE ("les trois modules nettoient la prise et laissent les notes où l'autotune les met", "[cleaning]")
+{
+    const auto take = makeTake();
+    Host without (false), with (true);
+    const auto before = without.play (take.sound);
+    const auto after = with.play (take.sound);
+
+    // The pop, where a pop is.
+    CHECK (outBandDb (before, Take::popAt - 0.02, Take::popAt + Take::popLength + 0.03, 30.0, 150.0)
+               - outBandDb (after, Take::popAt - 0.02, Take::popAt + Take::popLength + 0.03, 30.0, 150.0) >= 12.0);
+
+    // The breath, whole.
+    CHECK (outLevelDb (before, Take::breathAt + 0.05, Take::breathAt + Take::breathLength - 0.05)
+               - outLevelDb (after, Take::breathAt + 0.05, Take::breathAt + Take::breathLength - 0.05) >= 30.0);
+
+    // Both clicks, where a click is.
+    for (const double click : { Take::clickOnNoteAt, Take::clickAloneAt })
+    {
+        INFO ("clic à " << click << " s");
+        CHECK (outBandDb (before, click - 0.004, click + Take::clickLength + 0.004, 2000.0, 9000.0)
+                   - outBandDb (after, click - 0.004, click + Take::clickLength + 0.004, 2000.0, 9000.0) >= 12.0);
+    }
+
+    // The notes: corrected as they were without the cleaners.
+    const double sung = meanCentsOffSemitone (take.sound);
+    const double corrected = meanCentsOffSemitone (before);
+    const double cleaned = meanCentsOffSemitone (after);
+    CHECK (corrected < 0.5 * sung);
+    CHECK (std::abs (cleaned - corrected) <= 1.0);
+    CHECK (with.processor.getSignalPath().getLateGrainCount() == 0);
+}
+
+TEST_CASE ("la fenêtre apprend ce que fait chaque module au moment où on l'entend", "[cleaning]")
+{
+    const auto take = makeTake();
+    Host host (true, 64);
+    auto& path = host.processor.getSignalPath();
+    std::vector<double> pops, breaths, clicks; // the instants of the take being heard when each reading spoke
+    juce::MidiBuffer midi;
+
+    for (int position = 0; position + 64 <= take.sound.getNumSamples(); position += 64)
+    {
+        juce::AudioBuffer<float> block (1, 64);
+        block.copyFrom (0, 0, take.sound, 0, position, 64);
+        host.processor.processBlock (block, midi);
+
+        const double heard = (position + 64 - latency) / sampleRate;
+
+        if (path.readPopReductionDb() > 3.0f)
+            pops.push_back (heard);
+
+        if (path.readBreathReductionDb() > 10.0f)
+            breaths.push_back (heard);
+
+        if (path.readMouthClick())
+            clicks.push_back (heard);
+    }
+
+    // Each event is reported from at most 60 ms before it is heard to at
+    // most 50 ms after (the cleaners work 45 ms before the sound comes
+    // out), and nothing is reported where nothing happens. The anti-pop
+    // is the early one: its cut is open up to 30 ms before the pop.
+    REQUIRE_FALSE (pops.empty());
+    CHECK (pops.front() >= Take::popAt - 0.08);
+    CHECK (pops.front() <= Take::popAt + 0.05);
+    CHECK (pops.back() <= Take::popAt + Take::popLength + 0.10);
+
+    REQUIRE_FALSE (breaths.empty());
+    CHECK (breaths.front() >= Take::breathAt - 0.06);
+    CHECK (breaths.front() <= Take::breathAt + 0.05);
+    CHECK (breaths.back() >= Take::breathAt + Take::breathLength - 0.15);
+    CHECK (breaths.back() <= Take::breathAt + Take::breathLength + 0.05);
+
+    int onNote = 0, alone = 0;
+
+    for (const double heard : clicks)
+    {
+        INFO ("clic signalé à " << heard << " s");
+        const bool first = heard >= Take::clickOnNoteAt - 0.06 && heard <= Take::clickOnNoteAt + 0.05;
+        const bool second = heard >= Take::clickAloneAt - 0.06 && heard <= Take::clickAloneAt + 0.05;
+        CHECK ((first || second));
+        onNote += first ? 1 : 0;
+        alone += second ? 1 : 0;
+    }
+
+    CHECK (onNote > 0);
+    CHECK (alone > 0);
+
+    // Read once, a reading starts again from nothing.
+    CHECK (juce::exactlyEqual (path.readPopReductionDb(), 0.0f));
+    CHECK (juce::exactlyEqual (path.readBreathReductionDb(), 0.0f));
+    CHECK_FALSE (path.readMouthClick());
+}
+
+TEST_CASE ("les trois modules éteints : l'étape 2, plus tard, quels que soient leurs réglages", "[cleaning]")
+{
+    const auto take = makeTake();
+
+    for (const int channels : { 1, 2 })
+    {
+        INFO ("canaux " << channels);
+        checkSameLater (take.sound, channels, [] (int block)
+        {
+            // Everything of theirs moves, except their switches.
+            juce::Random random (1000 + block);
+            SignalPath::Settings settings;
+            settings.popAmount = random.nextFloat();
+            settings.breathAmount = random.nextFloat();
+            settings.breathSensitivity = random.nextFloat();
+            settings.mouthSensitivity = random.nextFloat();
+            settings.popListen = random.nextBool();
+            settings.breathListen = random.nextBool();
+            settings.mouthListen = random.nextBool();
+            return settings;
+        });
+    }
+}
+
+TEST_CASE ("latence : 200 ms, quels que soient les nettoyages allumés", "[cleaning]")
+{
+    // An impulse would do for the latency, but to the mouth cleaner an
+    // impulse is a click. A sung note is nobody's business: it must come
+    // out as it went in, sample for sample, `latency` later.
+    for (const double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        auto note = heldNote (57.0, 0.6, rate);
+        note.applyGainRamp (0, at (0.01, rate), 0.0f, 1.0f);
+        note.applyGainRamp (note.getNumSamples() - at (0.01, rate), at (0.01, rate), 1.0f, 0.0f);
+
+        for (int combination = 0; combination < 8; ++combination)
+        {
+            INFO ("fréquence " << rate << ", interrupteurs " << combination);
+            SignalPath path;
+            path.prepare (rate, 2);
+            const int late = timing::pluginLatencySamples (rate);
+            REQUIRE (path.getLatencySamples() == late);
+
+            auto settings = allOff();
+            settings.popOn = (combination & 1) != 0;
+            settings.breathOn = (combination & 2) != 0;
+            settings.mouthOn = (combination & 4) != 0;
+            settings.popAmount = settings.breathAmount = 1.0f;
+
+            const auto input = onChannels (note, 2, late + 2000);
+            const auto output = through (path, input, [&settings] (int) { return settings; });
+            CHECK (differences (output, input, late, note.getNumSamples() + 2000) == 0);
+        }
+    }
+}
+
+TEST_CASE ("les réglages du nettoyage agissent en face du son", "[cleaning]")
+{
+    SECTION ("Quantité de l'anti-pop montée entre deux pops")
+    {
+        auto in = quiet (2.0);
+        addRoom (in, -80.0f);
+
+        for (const double start : { 0.50, 1.00 })
+            mixIn (in, synthPop (sampleRate, 0.05, 40.0, 120.0, 0.5f), start, sampleRate);
+
+        // Turned up 30 ms after the first pop went in: it is still waiting
+        // inside the plugin, and must come out as it was.
+        Host host (true);
+        host.voiceOff();
+        host.set (ParamIDs::popAmount, 0.0f);
+        const auto out = host.play (in, { 480 }, [&host] (int block)
+        {
+            if (block * 480 == at (0.58))
+                host.set (ParamIDs::popAmount, 100.0f);
+        });
+
+        CHECK (sameAsItWentIn (out, in, 0.40, 0.575));
+        CHECK (bandLevelDb (in.getReadPointer (0, at (0.98)), at (0.10), sampleRate, 30.0, 150.0)
+                   - outBandDb (out, 0.98, 1.08, 30.0, 150.0) >= 12.0);
+    }
+
+    SECTION ("Quantité des respirations montée entre deux souffles")
+    {
+        auto in = quiet (3.0);
+        auto note = heldNote (57.0, 0.8);
+        softenEdges (note);
+        mixIn (in, note, 0.20, sampleRate);
+        addRoom (in, -80.0f);
+
+        for (const double start : { 1.30, 2.00 })
+            mixIn (in, breathUnderTheVoice (0.40), start, sampleRate);
+
+        Host host (true);
+        host.voiceOff();
+        host.set (ParamIDs::breathAmount, 0.0f);
+        const auto out = host.play (in, { 480 }, [&host] (int block)
+        {
+            if (block * 480 == at (1.74))
+                host.set (ParamIDs::breathAmount, 100.0f);
+        });
+
+        CHECK (sameAsItWentIn (out, in, 1.20, 1.735));
+        CHECK (levelDb (in.getReadPointer (0, at (2.05)), at (0.30)) - outLevelDb (out, 2.05, 2.35) >= 30.0);
+    }
+}
+
+TEST_CASE ("Écoute de chaque module de nettoyage : on n'entend que ce qu'il retire", "[cleaning]")
+{
+    const auto take = makeTake();
+
+    for (const auto cleaner : newCleaners)
+    {
+        INFO ("module " << (int) cleaner);
+        Host normal (true), listening (true), without (true);
+
+        for (auto* host : { &normal, &listening, &without })
+            host->voiceOff();
+
+        listening.processor.setCleanerListening (cleaner, true);
+        without.processor.setCleanerOn (cleaner, false);
+
+        const auto kept = normal.play (take.sound);
+        auto removed = listening.play (take.sound);
+        const auto whole = without.play (take.sound);
+
+        // Something is removed...
+        CHECK (levelDb (removed.getReadPointer (0), removed.getNumSamples()) > -70.0);
+
+        // ...and with what is kept, it makes the sound without the module.
+        removed.addFrom (0, 0, kept, 0, 0, kept.getNumSamples());
+        CHECK (maxDifferenceDb (removed, whole, 0, whole.getNumSamples()) <= -60.0);
+    }
+}
+
+TEST_CASE ("reset au milieu d'un souffle : la suite sort comme d'un plugin neuf", "[cleaning]")
+{
+    const auto take = makeTake();
+    auto vowel = quiet (1.5);
+    auto note = heldNote (57.0, 1.0);
+    softenEdges (note);
+    mixIn (vowel, note, 0.1, sampleRate);
+
+    // Played up to the middle of the breath: part of it has come out
+    // lowered, the rest is waiting inside the plugin.
+    juce::AudioBuffer<float> beginning (1, at (Take::breathAt + 0.30));
+    beginning.copyFrom (0, 0, take.sound, 0, 0, beginning.getNumSamples());
+
+    for (const bool nothingToDo : { true, false })
+    {
+        INFO ((nothingToDo ? "Quantités à 0" : "Quantités à 100 %"));
+        Host used (true), fresh (true);
+
+        for (auto* host : { &used, &fresh })
+        {
+            // The scale is chosen: what was heard of it before is not the point here.
+            host->set (ParamIDs::tuneKey, 9.0f);
+            host->set (ParamIDs::tuneScale, (float) (int) scales::Type::minor);
+            host->set (ParamIDs::tuneLock, 1.0f);
+
+            if (nothingToDo)
+            {
+                host->set (ParamIDs::popAmount, 0.0f);
+                host->set (ParamIDs::breathAmount, 0.0f);
+                host->set (ParamIDs::mouthSens, 0.0f);
+            }
+        }
+
+        used.play (beginning);
+        used.processor.reset();
+        const auto afterReset = used.play (vowel);
+        const auto fromFresh = fresh.play (vowel);
+
+        // Nothing of the take comes out again, and no reduction lingers.
+        // What the cleaners learnt of the voice stays: with something to
+        // do, they may do it a hair differently.
+        if (nothingToDo)
+            CHECK (maxDifferenceDb (afterReset, fromFresh, 0, vowel.getNumSamples()) <= -200.0);
+        else
+            CHECK (maxDifferenceDb (afterReset, fromFresh, 0, vowel.getNumSamples()) <= -60.0);
+
+        CHECK (levelDb (afterReset.getReadPointer (0, at (0.4) + latency), at (0.5)) > -30.0);
+    }
+}
+
+TEST_CASE ("nettoyage : même son quelle que soit la taille des blocs", "[cleaning]")
+{
+    const auto take = makeTake();
+    Host reference (true, 480);
+    const auto expected = reference.play (take.sound, { 480 });
+
+    for (const int blockSize : { 1, 7, 64, 4096 })
+    {
+        INFO ("blocs de " << blockSize);
+        Host host (true, blockSize);
+        const auto out = host.play (take.sound, { blockSize });
+        CHECK (identical (expected, 0, out, 0));
+    }
+}
+
+TEST_CASE ("automation brutale du nettoyage : ni saut ni valeur folle", "[cleaning]")
+{
+    const auto take = makeTake();
+    Host host (true, 64);
+    juce::Random random (17);
+
+    const auto out = host.play (take.sound, { 64 }, [&host, &random] (int block)
+    {
+        host.set (ParamIDs::popAmount, 100.0f * random.nextFloat());
+        host.set (ParamIDs::breathAmount, 100.0f * random.nextFloat());
+        host.set (ParamIDs::mouthSens, 100.0f * random.nextFloat());
+        host.processor.setBreathSensitivity (100.0f * random.nextFloat());
+
+        if (block % 5 == 0)
+        {
+            for (const auto cleaner : newCleaners)
+                host.processor.setCleanerOn (cleaner, random.nextBool());
+
+            host.processor.setCleanerListening (newCleaners[random.nextInt (3)], random.nextBool());
+        }
+    });
+
+    CHECK (allFinite (out));
+    CHECK (largestJump (out) <= 1.5f * largestJump (take.sound));
+}
+
+TEST_CASE ("nettoyage : aucune allocation pendant le son", "[cleaning]")
+{
+    const auto take = makeTake();
+    constexpr int blockSize = 512;
+    Host host (true, blockSize);
+    juce::AudioBuffer<float> block (1, blockSize);
+    juce::MidiBuffer midi;
+    long allocations = 0;
+
+    for (int position = 0; position + blockSize <= take.sound.getNumSamples(); position += blockSize)
+    {
+        block.copyFrom (0, 0, take.sound, 0, position, blockSize);
+
+        const AllocationGuard guard;
+        host.processor.processBlock (block, midi);
+        allocations += guard.getCount();
+    }
+
+    CHECK (allocations == 0);
+}
+
+TEST_CASE ("des échantillons invalides en entrée, les trois modules allumés : la sortie reste saine", "[cleaning]")
+{
+    const auto take = makeTake();
+    auto poisoned = take.sound, silenced = take.sound;
+    const float invalid[] = { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -1.0e30f };
+
+    for (int i = 0; i < 3; ++i)
+    {
+        poisoned.setSample (0, at (0.10 + 0.02 * i), invalid[i]);
+        silenced.setSample (0, at (0.10 + 0.02 * i), 0.0f);
+    }
+
+    // What is not a sound is silence, to the cleaners as to the rest.
+    Host first (true), second (true);
+    const auto out = first.play (poisoned);
+    CHECK (allFinite (out));
+    CHECK (identical (out, 0, second.play (silenced), 0));
+
+    // A sample that is a sound, however absurd (+39 dB), goes through
+    // them: nothing is poisoned, and the breath further on goes as usual.
+    auto absurd = take.sound;
+    absurd.setSample (0, at (0.15), 90.0f);
+    Host with (true), without (false);
+    const auto cleaned = with.play (absurd);
+    const auto left = without.play (absurd);
+    CHECK (allFinite (cleaned));
+    CHECK (outLevelDb (left, Take::breathAt + 0.05, Take::breathAt + Take::breathLength - 0.05)
+               - outLevelDb (cleaned, Take::breathAt + 0.05, Take::breathAt + Take::breathLength - 0.05) >= 30.0);
+}
+
+TEST_CASE ("les trois modules coûtent moins de la moitié de ce que coûtait l'étape 2", "[cleaning][cout]")
+{
+    // Against the stage-2 wiring kept for the tests: the cleaners listen
+    // whether they are switched on or not, so "off" is not "without".
+    const auto take = makeTake();
+    SignalPath::Settings cleaning;
+    cleaning.popOn = cleaning.breathOn = cleaning.mouthOn = true;
+    cleaning.popAmount = cleaning.breathAmount = 1.0f;
+
+    const auto timeOf = [&take] (auto& chain, const SignalPath::Settings& settings)
+    {
+        chain.prepare (sampleRate, 1);
+        const double start = juce::Time::getMillisecondCounterHiRes();
+        through (chain, take.sound, [&settings] (int) { return settings; });
+        return juce::Time::getMillisecondCounterHiRes() - start;
+    };
+
+    // Best of five, turn and turn about: the machine has other things to do.
+    double before = 1.0e9, switchedOff = 1.0e9, switchedOn = 1.0e9;
+
+    for (int attempt = 0; attempt < 5; ++attempt)
+    {
+        Stage2Chain stage2;
+        SignalPath off, on;
+        before = juce::jmin (before, timeOf (stage2, SignalPath::Settings()));
+        switchedOff = juce::jmin (switchedOff, timeOf (off, SignalPath::Settings()));
+        switchedOn = juce::jmin (switchedOn, timeOf (on, cleaning));
+    }
+
+    const double extra = (switchedOn - before) / before;
+    WARN ("coût des trois modules : " << juce::String (100.0 * extra, 1) << " % de plus que l'étape 2 ("
+          << juce::String (before, 1) << " ms à l'étape 2, " << juce::String (switchedOff, 1) << " ms modules éteints, "
+          << juce::String (switchedOn, 1) << " ms modules allumés, pour "
+          << juce::String (take.sound.getNumSamples() / sampleRate, 1) << " s de son)");
+
+   #if defined (NDEBUG)
+    CHECK (extra < 0.5);
+   #endif
 }

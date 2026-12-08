@@ -70,6 +70,12 @@ struct Plugin
     explicit Plugin (double rate = sampleRate, int inputs = 1, int outputs = -1, int blockSize = 480)
     {
         REQUIRE (prepare (processor, inputs, outputs < 0 ? inputs : outputs, rate, blockSize));
+
+        // These tests measure the de-esser and the autotune: the cleaners
+        // that came after them stay out of it.
+        for (const auto cleaner : { LaVoixProcessor::Cleaner::antiPop, LaVoixProcessor::Cleaner::breaths,
+                                    LaVoixProcessor::Cleaner::mouth })
+            processor.setCleanerOn (cleaner, false);
     }
 
     void set (const char* id, float value) { setParam (processor, id, value); }

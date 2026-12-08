@@ -27,6 +27,17 @@ KeyDetector::Estimate unpack (std::uint32_t word) noexcept
     estimate.confidence = (KeyDetector::Confidence) ((word >> confidenceShift) & 0x3);
     return estimate;
 }
+
+/** Raises what the window will read to `strongest`, if that is more. */
+void showAtLeast (std::atomic<float>& shown, float strongest) noexcept
+{
+    float current = shown.load (std::memory_order_relaxed);
+
+    while (strongest > current
+           && ! shown.compare_exchange_weak (current, strongest, std::memory_order_relaxed))
+    {
+    }
+}
 } // namespace
 
 bool SignalPath::Settings::operator== (const Settings& other) const noexcept
@@ -38,7 +49,14 @@ bool SignalPath::Settings::operator== (const Settings& other) const noexcept
         && juce::exactlyEqual (tuneSpeed, other.tuneSpeed)
         && juce::exactlyEqual (tuneHumanize, other.tuneHumanize)
         && juce::exactlyEqual (tuneAmount, other.tuneAmount)
-        && scaleLocked == other.scaleLocked && lockedMask == other.lockedMask;
+        && scaleLocked == other.scaleLocked && lockedMask == other.lockedMask
+        && popOn == other.popOn && popListen == other.popListen
+        && juce::exactlyEqual (popAmount, other.popAmount)
+        && mouthOn == other.mouthOn && mouthListen == other.mouthListen
+        && juce::exactlyEqual (mouthSensitivity, other.mouthSensitivity)
+        && breathOn == other.breathOn && breathListen == other.breathListen
+        && juce::exactlyEqual (breathAmount, other.breathAmount)
+        && juce::exactlyEqual (breathSensitivity, other.breathSensitivity);
 }
 
 void SignalPath::Wait::prepare (int length, float fill)
@@ -73,8 +91,18 @@ void SignalPath::prepare (double sampleRate, int numChannels)
     foresight = frames * interval;
     tail = juce::jmax (0, latency - engine - foresight);
 
+    // The cleaners listen at the door and work at the end of the wait, in
+    // this order: pops, mouth noises, breaths. The mouth cleaner keeps the
+    // sound a moment itself: the wait is that much shorter, and the
+    // anti-pop, which stands before it, that much earlier.
+    mouth.prepare (rate, channels, foresight);
+    mouthDelay = juce::jmin (foresight, mouth.getDelaySamples());
+    jassert (mouthDelay == mouth.getDelaySamples());
+    antiPop.prepare (rate, channels, foresight - mouthDelay);
+    breaths.prepare (rate, channels, foresight);
+
     for (auto& wait : soundWait)
-        wait.prepare (foresight);
+        wait.prepare (foresight - mouthDelay);
 
     for (auto& wait : tailWait)
         wait.prepare (tail);
@@ -98,6 +126,10 @@ void SignalPath::reset() noexcept
     settingsKnown = false;
 
     analyzer.reset();
+    antiPop.reset();
+    mouth.reset();
+    breaths.reset();
+    cleanersSettled = false;
     deEsser.reset();
     shifter.reset();
     corrector.reset();
@@ -116,6 +148,9 @@ void SignalPath::reset() noexcept
     untilNextPoint = pointInterval;
 
     reductionDb.store (0.0f, std::memory_order_relaxed);
+    popReductionDb.store (0.0f, std::memory_order_relaxed);
+    breathReductionDb.store (0.0f, std::memory_order_relaxed);
+    mouthClick.store (false, std::memory_order_relaxed);
     sungNote.store (-1.0f, std::memory_order_relaxed);
     targetNote.store (-1.0f, std::memory_order_relaxed);
 }
@@ -172,6 +207,33 @@ void SignalPath::apply (const Settings& settings) noexcept
     deEssing.listen = settings.deEsserListen;
     deEsser.setSettings (deEssing);
 
+    AntiPop::Settings pops;
+    pops.on = settings.popOn;
+    pops.amount = settings.popAmount;
+    pops.listen = settings.popListen;
+    antiPop.setSettings (pops);
+
+    MouthCleaner::Settings mouthNoises;
+    mouthNoises.on = settings.mouthOn;
+    mouthNoises.listen = settings.mouthListen;
+    mouth.setSettings (mouthNoises);
+
+    BreathControl::Settings breathing;
+    breathing.on = settings.breathOn;
+    breathing.amount = settings.breathAmount;
+    breathing.listen = settings.breathListen;
+    breaths.setSettings (breathing);
+
+    // The first settings after a reset: the cleaners start on them, as if
+    // they had never been otherwise. Nothing has been heard yet.
+    if (! cleanersSettled)
+    {
+        antiPop.reset();
+        mouth.reset();
+        breaths.reset();
+        cleanersSettled = true;
+    }
+
     correction.speed = settings.tuneSpeed;
     correction.humanize = settings.tuneHumanize;
     correction.amount = settings.tuneAmount;
@@ -205,6 +267,11 @@ void SignalPath::process (float* const* channelData, int numChannels, int numSam
     if (restartRequested.exchange (false, std::memory_order_acquire))
         forgetKey();
 
+    // What a cleaner takes for a noise is decided as the sound comes in,
+    // with the settings of now.
+    mouth.setSensitivity (settings.mouthSensitivity);
+    breaths.setSensitivity (settings.breathSensitivity);
+
     // What stands at the end of the wait works on the sound of `foresight`
     // ago, with the settings and the analysis of that moment.
     const VoiceView voice (analyzer, foresight);
@@ -212,37 +279,56 @@ void SignalPath::process (float* const* channelData, int numChannels, int numSam
     std::int64_t nextChange = settingsThen.nextChangeAfter (then);
     apply (settingsThen.at (then));
 
-    float strongestReduction = 0.0f;
+    float strongestReduction = 0.0f, strongestPopReduction = 0.0f, strongestBreathReduction = 0.0f;
+    bool erasing = false;
 
     for (int i = 0; i < numSamples; ++i, ++clock, ++then)
     {
+        float waited[PitchShifter::maxChannels] = {}, popped[PitchShifter::maxChannels] = {};
         float in[PitchShifter::maxChannels] = {}, out[PitchShifter::maxChannels] = {};
         float mono = 0.0f;
 
         for (int ch = 0; ch < active; ++ch)
             mono += channelData[ch][i];
 
-        analyzer.push (mono / (float) active);
+        mono /= (float) active;
+        analyzer.push (mono);
+        antiPop.hear (mono, analyzer);
+        mouth.hear (mono, analyzer);
+        breaths.hear (mono, analyzer);
 
         // In goes the newest sound and what the analysis makes of it; out
-        // comes the sound of `foresight` ago.
+        // comes the sound of `foresight` ago, less what the mouth cleaner
+        // will keep it.
         for (int ch = 0; ch < active; ++ch)
-            in[ch] = soundWait[(size_t) ch].exchange (channelData[ch][i]);
+            waited[ch] = soundWait[(size_t) ch].exchange (channelData[ch][i]);
 
         const float sibilance = sibilanceWait.exchange (analyzer.getSibilance());
         const float sibilantHz = sibilantHzWait.exchange (analyzer.getSibilantFrequencyHz());
 
+        if (then >= nextChange)
+        {
+            apply (settingsThen.at (then));
+            nextChange = settingsThen.nextChangeAfter (then);
+        }
+
+        // Pops, then mouth noises: `in` is the sound of `foresight` ago.
+        if (then + mouthDelay >= 0)
+        {
+            antiPop.process (waited, popped, active, analyzer);
+            mouth.process (popped, in, active);
+            strongestPopReduction = juce::jmax (strongestPopReduction, antiPop.getReductionDb());
+            erasing = erasing || mouth.isErasing();
+        }
+
         // Nothing has come out of the wait yet: the rest has not begun.
         if (then >= 0)
         {
-            if (then >= nextChange)
-            {
-                apply (settingsThen.at (then));
-                nextChange = settingsThen.nextChangeAfter (then);
-            }
-
-            float deEssed[PitchShifter::maxChannels] = {};
+            float breathed[PitchShifter::maxChannels] = {}, deEssed[PitchShifter::maxChannels] = {};
             float shifted[PitchShifter::maxChannels] = {}, dry[PitchShifter::maxChannels] = {};
+
+            breaths.process (in, breathed, active);
+            strongestBreathReduction = juce::jmax (strongestBreathReduction, breaths.getReductionDb());
 
             if (voice.getFrameCount() != framesHeard)
             {
@@ -250,7 +336,7 @@ void SignalPath::process (float* const* channelData, int numChannels, int numSam
                 hearFrame (voice);
             }
 
-            deEsser.process (in, deEssed, active, sibilance, sibilantHz);
+            deEsser.process (breathed, deEssed, active, sibilance, sibilantHz);
             strongestReduction = juce::jmax (strongestReduction, deEsser.getReductionDb());
 
             shifter.process (voice, deEssed, shifted, dry, active);
@@ -282,12 +368,12 @@ void SignalPath::process (float* const* channelData, int numChannels, int numSam
     }
 
     // For the window.
-    float shown = reductionDb.load (std::memory_order_relaxed);
+    showAtLeast (reductionDb, strongestReduction);
+    showAtLeast (popReductionDb, strongestPopReduction);
+    showAtLeast (breathReductionDb, strongestBreathReduction);
 
-    while (strongestReduction > shown
-           && ! reductionDb.compare_exchange_weak (shown, strongestReduction, std::memory_order_relaxed))
-    {
-    }
+    if (erasing)
+        mouthClick.store (true, std::memory_order_relaxed);
 
     sungNote.store (corrector.getSungNote(), std::memory_order_relaxed);
     targetNote.store (tuneOn ? corrector.getTargetNote() : -1.0f, std::memory_order_relaxed);

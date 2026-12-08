@@ -189,6 +189,10 @@ const std::vector<Spec>& specs()
         number (rvbDecay, "Reverb Durée", "Durée", 0.3f, 12.0f, 2.5f, Unit::seconds, 2.5f),
         percent (rvbShimmer, "Reverb Shimmer", "Shimmer", 0.0f),
         percent (rvbMix, "Reverb Mix", "Mix", 25.0f),
+
+        percent (popAmount, "Anti-pop Quantité", "Quantité", 50.0f),
+        percent (breathAmount, "Respirations Quantité", "Quantité", 40.0f),
+        percent (mouthSens, "Bouche Sensibilité", "Sensibilité", 50.0f),
     };
 
     return table;
