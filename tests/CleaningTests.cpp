@@ -1,5 +1,8 @@
 #include "PluginProcessor.h"
 #include "TestHelpers.h"
+#include "dsp/AntiPop.h"
+#include "dsp/BreathControl.h"
+#include "dsp/MouthCleaner.h"
 #include "dsp/SignalPath.h"
 #include "dsp/Timing.h"
 #include "dsp/VoiceAnalyzer.h"
@@ -877,4 +880,208 @@ TEST_CASE ("les trois modules coûtent moins de la moitié de ce que coûtait l'
    #if defined (NDEBUG)
     CHECK (extra < 0.5);
    #endif
+}
+
+//==============================================================================
+// The wiring, rule by rule.
+
+namespace
+{
+/** A cleaner run by hand: it hears `take` as it comes and is handed each
+    sample `wait` later; it keeps the sound `delay` itself. What comes out,
+    by the instant of the take. */
+template <typename Hear, typename Process>
+juce::AudioBuffer<float> byHand (const juce::AudioBuffer<float>& take, int wait, int delay, Hear&& hear, Process&& process)
+{
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+    const int length = take.getNumSamples();
+    juce::AudioBuffer<float> out (1, length);
+    out.clear();
+
+    for (int n = 0; n < length + wait + delay; ++n)
+    {
+        const float now = n < length ? take.getSample (0, n) : 0.0f;
+        analyzer.push (now);
+        hear (now, analyzer);
+
+        if (n < wait)
+            continue;
+
+        const float in = n - wait < length ? take.getSample (0, n - wait) : 0.0f;
+        float cleaned = 0.0f;
+        process (&in, &cleaned, analyzer);
+
+        if (n - wait - delay >= 0)
+            out.setSample (0, n - wait - delay, cleaned);
+    }
+
+    return out;
+}
+} // namespace
+
+TEST_CASE ("dans le plugin, chaque nettoyage fait à la prise exactement ce qu'il fait seul, au même endroit", "[cleaning]")
+{
+    const auto take = makeTake();
+    const int length = take.sound.getNumSamples();
+
+    SignalPath path;
+    path.prepare (sampleRate, 1);
+    const int late = path.getLatencySamples();
+    const int foresight = path.getForesightSamples();
+    const SignalPath::Settings defaults;
+
+    MouthCleaner mouth;
+    mouth.prepare (sampleRate, 1, foresight);
+    const int kept = mouth.getDelaySamples();
+    REQUIRE (kept > 0);
+
+    auto settings = allOff();
+    juce::AudioBuffer<float> alone;
+
+    SECTION ("anti-pop : il travaille juste avant la bouche")
+    {
+        AntiPop antiPop;
+        antiPop.prepare (sampleRate, 1, foresight - kept);
+        AntiPop::Settings pops;
+        pops.amount = 1.0f;
+        antiPop.setSettings (pops);
+        antiPop.reset();
+
+        settings.popOn = true;
+        settings.popAmount = 1.0f;
+        alone = byHand (take.sound, foresight - kept, 0,
+                        [&antiPop] (float now, const VoiceAnalyzer& analyzer) { antiPop.hear (now, analyzer); },
+                        [&antiPop] (const float* in, float* out, const VoiceAnalyzer& analyzer) { antiPop.process (in, out, 1, analyzer); });
+    }
+
+    SECTION ("bouche : elle garde le son un instant")
+    {
+        mouth.setSensitivity (defaults.mouthSensitivity);
+        mouth.setSettings ({});
+        mouth.reset();
+
+        settings.mouthOn = true;
+        alone = byHand (take.sound, foresight - kept, kept,
+                        [&mouth] (float now, const VoiceAnalyzer& analyzer) { mouth.hear (now, analyzer); },
+                        [&mouth] (const float* in, float* out, const VoiceAnalyzer&) { mouth.process (in, out, 1); });
+    }
+
+    SECTION ("respirations : au bout de l'attente")
+    {
+        BreathControl breaths;
+        breaths.prepare (sampleRate, 1, foresight);
+        BreathControl::Settings breathing;
+        breathing.amount = 1.0f;
+        breaths.setSensitivity (defaults.breathSensitivity);
+        breaths.setSettings (breathing);
+        breaths.reset();
+
+        settings.breathOn = true;
+        settings.breathAmount = 1.0f;
+        alone = byHand (take.sound, foresight, 0,
+                        [&breaths] (float now, const VoiceAnalyzer& analyzer) { breaths.hear (now, analyzer); },
+                        [&breaths] (const float* in, float* out, const VoiceAnalyzer&) { breaths.process (in, out, 1); });
+    }
+
+    const auto out = through (path, onChannels (take.sound, 1, late), [&settings] (int) { return settings; });
+    CHECK (differences (out, alone, late, length) == 0);
+
+    // ...and it had something to do.
+    CHECK (differences (alone, take.sound, 0, length) > 100);
+}
+
+TEST_CASE ("bypass de l'hôte, nettoyages allumés : la prise passe intacte", "[cleaning]")
+{
+    const auto take = makeTake();
+    Host host (true);
+    auto out = onChannels (take.sound, 1, latency);
+    juce::MidiBuffer midi;
+
+    for (int position = 0; position < out.getNumSamples(); position += 480)
+    {
+        juce::AudioBuffer<float> block (out.getArrayOfWritePointers(), 1, position, juce::jmin (480, out.getNumSamples() - position));
+        host.processor.processBlockBypassed (block, midi);
+    }
+
+    CHECK (differences (out, take.sound, latency, take.sound.getNumSamples()) == 0);
+}
+
+TEST_CASE ("la Sensibilité des respirations réglée dans le plugin arrive au module", "[cleaning]")
+{
+    // A noise of 70 ms after a word: too short for a breath at 50 % (90 ms),
+    // long enough at 100 % (50 ms).
+    auto in = quiet (3.0);
+    auto note = heldNote (57.0, 0.8);
+    softenEdges (note);
+    mixIn (in, note, 0.20, sampleRate);
+    addRoom (in, -80.0f);
+
+    auto noise = testing::detail::bandNoise (sampleRate, at (0.07), 300.0, 3500.0, 2, 3, 3);
+    noise.applyGain (juce::Decibels::decibelsToGain ((float) (levelDb (note.getReadPointer (0), note.getNumSamples()) - 20.0
+                                                               - levelDb (noise.getReadPointer (0), noise.getNumSamples()))));
+    mixIn (in, noise, 1.50, sampleRate);
+
+    const auto lossAt = [&in] (float sensitivity)
+    {
+        Host host (false);
+        host.voiceOff();
+        host.processor.setCleanerOn (Cleaner::breaths, true);
+        host.processor.setBreathSensitivity (sensitivity);
+        const auto out = host.play (in);
+        return levelDb (in.getReadPointer (0, at (1.51)), at (0.05)) - outLevelDb (out, 1.51, 1.56);
+    };
+
+    CHECK (lossAt (50.0f) <= 0.5);
+    CHECK (lossAt (100.0f) >= 10.0);
+}
+
+TEST_CASE ("la Sensibilité de la bouche réglée dans le plugin arrive au module : à 0 rien, à 100 % le clic s'en va", "[cleaning]")
+{
+    const auto take = makeTake();
+
+    const auto clickLossAt = [&take] (float sensitivity)
+    {
+        Host host (false);
+        host.voiceOff();
+        host.processor.setCleanerOn (Cleaner::mouth, true);
+        host.set (ParamIDs::mouthSens, sensitivity);
+        const auto out = host.play (take.sound);
+        const double from = Take::clickAloneAt - 0.004, to = Take::clickAloneAt + Take::clickLength + 0.004;
+        return bandLevelDb (take.sound.getReadPointer (0, at (from)), at (to - from), sampleRate, 2000.0, 9000.0)
+                   - outBandDb (out, from, to, 2000.0, 9000.0);
+    };
+
+    CHECK (clickLossAt (0.0f) == Approx (0.0).margin (0.01));
+    CHECK (clickLossAt (100.0f) >= 12.0);
+}
+
+TEST_CASE ("après reset, les nettoyages partent des réglages du moment, pas de ceux d'avant", "[cleaning]")
+{
+    // Écoute was on before the reset and is off after it: the note that
+    // follows comes out whole from its first sample.
+    const auto note = heldNote (57.0, 0.5);
+
+    for (int cleaner = 0; cleaner < 3; ++cleaner)
+    {
+        INFO ("module " << cleaner);
+        SignalPath path;
+        path.prepare (sampleRate, 1);
+        const int late = path.getLatencySamples();
+
+        auto normal = allOff();
+        normal.popOn = cleaner == 0;
+        normal.mouthOn = cleaner == 1;
+        normal.breathOn = cleaner == 2;
+        normal.popAmount = normal.breathAmount = 1.0f;
+
+        auto listening = normal;
+        listening.popListen = listening.mouthListen = listening.breathListen = true;
+
+        const auto input = onChannels (note, 1, late);
+        through (path, input, [&listening] (int) { return listening; });
+        path.reset();
+        const auto out = through (path, input, [&normal] (int) { return normal; });
+        CHECK (differences (out, input, late, note.getNumSamples()) == 0);
+    }
 }
