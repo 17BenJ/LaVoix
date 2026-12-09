@@ -194,7 +194,8 @@ jobs:
       - name: Validation du VST3 (pluginval)
         run: |
           curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Windows.zip"
-          unzip -q pluginval.zip -d pluginval
+          # Not every Windows runner image has unzip; PowerShell is always there.
+          pwsh -NoProfile -Command "Expand-Archive -Path pluginval.zip -DestinationPath pluginval"
           pluginval/pluginval.exe $PLUGINVAL_OPTIONS --validate "$VST3"
 
       - name: Archive
