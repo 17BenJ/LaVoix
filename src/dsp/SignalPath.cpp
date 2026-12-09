@@ -169,6 +169,35 @@ void SignalPath::reset() noexcept
     targetNote.store (-1.0f, std::memory_order_relaxed);
 }
 
+//==============================================================================
+// Orders: all three cleaners count time as the path does.
+void SignalPath::claim (std::int64_t first, std::int64_t last) noexcept
+{
+    antiPop.claim (first, last);
+    mouth.claim (first, last);
+    breaths.claim (first, last);
+}
+
+void SignalPath::pop (std::int64_t time, float strength, bool inFull) noexcept
+{
+    antiPop.orderPop (time, strength, inFull);
+}
+
+void SignalPath::click (std::int64_t firstSample, std::int64_t lastSample, float amount, bool underVoice) noexcept
+{
+    mouth.orderClick (firstSample, lastSample, amount, underVoice);
+}
+
+void SignalPath::breath (std::int64_t time, float weight, float underVoiceDb, float aboveRoomDb, bool inFull) noexcept
+{
+    breaths.orderBreath (time, weight, underVoiceDb, aboveRoomDb, inFull);
+}
+
+void SignalPath::voiceHisses (float sibilantHz) noexcept
+{
+    analyzer.suggestSibilantFrequencyHz (sibilantHz);
+}
+
 void SignalPath::setFindings (CleanerFindings* findings) noexcept
 {
     antiPop.setFindings (findings);

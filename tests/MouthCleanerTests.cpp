@@ -9,6 +9,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -743,4 +744,213 @@ TEST_CASE ("un échantillon invalide ne dérègle pas les bruits de bouche pour 
 
     for (const double centre : scene.centres)
         CHECK (levelAround (scene.clicked, centre) - levelAround (out, centre) >= 12.0);
+}
+
+//==============================================================================
+// Orders: what a scan knows of the sound, told while it is still waiting.
+namespace
+{
+// An order comes about a tenth of a second after its sound came in.
+constexpr double ordersLag = 0.110;
+
+/** Keeps the spikes the module tells of. */
+struct ToldSpikes final : CleanerFindings
+{
+    struct Spike
+    {
+        std::int64_t first, last;
+        float amount, leastSensitivity;
+        bool underVoice;
+    };
+
+    ToldSpikes() { spikes.reserve (1000); }
+
+    void breathStep (std::int64_t, float, float, bool) noexcept override {}
+    void popStrength (std::int64_t, float) noexcept override {}
+
+    void mouthSpike (std::int64_t first, std::int64_t last, float amount, float least, bool underVoice) noexcept override
+    {
+        spikes.push_back ({ first, last, amount, least, underVoice });
+    }
+
+    std::vector<Spike> spikes;
+};
+
+/** Through the mouth cleaner, with `orders (sample, module)` called for
+    each sample a tenth of a second after it came in. */
+Cleaned cleanTold (const juce::AudioBuffer<float>& in, float sensitivity,
+                   const std::function<void (std::int64_t, MouthCleaner&)>& orders)
+{
+    return clean (in, sensitivity, sampleRate, {}, [&] (std::int64_t time, MouthCleaner& cleaner)
+    {
+        const std::int64_t sample = time - 1 - at (ordersLag);
+
+        if (sample >= 0)
+            orders (sample, cleaner);
+    });
+}
+
+/** What the module finds in `in` and takes for a click at this Sensibilité, and what it makes of it. */
+Cleaned cleanAndKeep (const juce::AudioBuffer<float>& in, float sensitivity, ToldSpikes& found)
+{
+    auto cleaned = clean (in, sensitivity, sampleRate, {}, [&] (std::int64_t time, MouthCleaner& cleaner)
+    {
+        if (time == 0)
+            cleaner.setFindings (&found);
+    });
+
+    found.spikes.erase (std::remove_if (found.spikes.begin(), found.spikes.end(),
+                                        [sensitivity] (const ToldSpikes::Spike& spike) { return spike.leastSensitivity > sensitivity; }),
+                        found.spikes.end());
+    return cleaned;
+}
+
+float largestDifference (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+{
+    float largest = 0.0f;
+
+    for (int i = 0; i < a.getNumSamples(); ++i)
+        largest = juce::jmax (largest, std::abs (a.getSample (0, i) - b.getSample (0, i)));
+
+    return largest;
+}
+} // namespace
+
+TEST_CASE ("un clic ordonné est effacé comme s'il avait été trouvé", "[mouth]")
+{
+    for (const bool sung : { false, true })
+    {
+        INFO ((sung ? "sur une voyelle" : "dans un silence"));
+        const auto scene = sung ? vowelScene() : silenceScene();
+
+        // Left to the module, which says what it finds.
+        ToldSpikes found;
+        const auto alone = cleanAndKeep (scene.clicked, 0.5f, found);
+        REQUIRE (found.spikes.size() == 2);
+        REQUIRE (alone.everErasing);
+        CHECK (found.spikes[0].underVoice == sung);
+
+        // Sensibilité at 0: the module takes nothing. Whatever goes was ordered.
+        REQUIRE (identical (scene.clicked, 0, clean (scene.clicked, 0.0f).out, 0));
+
+        const auto told = cleanTold (scene.clicked, 0.0f, [&] (std::int64_t sample, MouthCleaner& cleaner)
+        {
+            if (sample < at (0.3) || sample > at (1.1))
+                return;
+
+            cleaner.claim (sample, sample);
+
+            for (const auto& spike : found.spikes)
+                if (spike.first == sample)
+                    cleaner.orderClick (spike.first, spike.last, spike.amount, spike.underVoice);
+        });
+
+        CHECK (told.everErasing);
+        CHECK (largestDifference (told.out, alone.out) <= 1.0e-6f);
+
+        for (const double centre : scene.centres)
+            CHECK (clickReductionDb (scene, told.out, centre) >= 12.0);
+    }
+}
+
+TEST_CASE ("dans une étendue prise sans ordre, le clic trouvé par le module reste", "[mouth]")
+{
+    const auto scene = silenceScene();
+    REQUIRE (clean (scene.clicked, 1.0f).everErasing);
+
+    const auto told = cleanTold (scene.clicked, 1.0f, [] (std::int64_t sample, MouthCleaner& cleaner)
+    {
+        if (sample >= at (0.3) && sample <= at (0.8))
+            cleaner.claim (sample, sample);
+    });
+
+    CHECK_FALSE (told.everErasing);
+    CHECK (identical (scene.clicked, 0, told.out, 0));
+}
+
+TEST_CASE ("un clic ordonné sous une note : seul le haut part", "[mouth]")
+{
+    const auto scene = vowelScene();
+
+    const auto tell = [&] (bool underVoice)
+    {
+        return cleanTold (scene.clicked, 0.0f, [&scene, underVoice] (std::int64_t sample, MouthCleaner& cleaner)
+        {
+            if (sample < at (0.4) || sample > at (1.0))
+                return;
+
+            cleaner.claim (sample, sample);
+
+            for (const double centre : scene.centres)
+                if (sample == at (centre - 0.0015))
+                    cleaner.orderClick (sample, at (centre + 0.002), 0.95f, underVoice);
+        });
+    };
+
+    const auto high = tell (true), all = tell (false);
+
+    for (const double centre : scene.centres)
+    {
+        INFO ("clic à " << centre << " s");
+        CHECK (clickReductionDb (scene, high.out, centre) >= 12.0);
+
+        // The body of the vowel, at the click itself: kept when only the
+        // high part goes, gone with the rest otherwise.
+        const int start = at (centre - 0.0015), length = at (0.003);
+        const double before = levelDb (scene.clean.getReadPointer (0, start), length);
+        CHECK (levelDb (high.out.getReadPointer (0, start), length) == Approx (before).margin (0.5));
+        CHECK (levelDb (all.out.getReadPointer (0, start), length) <= before - 15.0);
+    }
+
+    CHECK (sameAwayFrom (scene.clicked, high.out, scene.centres));
+}
+
+TEST_CASE ("bouche : un clic ordonné qui déborde de l'étendue prise finit sans à-coup", "[mouth]")
+{
+    // A steady hiss, where a hole would be heard; the order runs past the
+    // end of what is claimed.
+    const auto in = hiss (1.0, 0.1f);
+    const int first = at (0.5), last = at (0.52), end = at (0.51);
+
+    const auto told = cleanTold (in, 0.0f, [&] (std::int64_t sample, MouthCleaner& cleaner)
+    {
+        if (sample < at (0.3) || sample > end)
+            return;
+
+        cleaner.claim (sample, sample);
+
+        if (sample == first)
+            cleaner.orderClick (first, last, 0.9f, false);
+    });
+
+    // Erased where it was claimed, and back within a millisecond or so after.
+    CHECK (levelDb (in.getReadPointer (0, first + 48), end - first - 96)
+               - levelDb (told.out.getReadPointer (0, first + 48), end - first - 96) >= 15.0);
+
+    for (int i = end + at (0.0015); i < in.getNumSamples(); ++i)
+        REQUIRE (juce::exactlyEqual (told.out.getSample (0, i), in.getSample (0, i)));
+
+    // No step larger than the hiss makes by itself.
+    CHECK (largestStep (told.out) <= 1.05f * largestStep (in));
+}
+
+TEST_CASE ("bouche : des ordres hors de portée ne font rien", "[mouth]")
+{
+    const auto scene = silenceScene();
+    const auto alone = clean (scene.clicked, 0.5f);
+
+    const auto told = clean (scene.clicked, 0.5f, sampleRate, {}, [] (std::int64_t time, MouthCleaner& cleaner)
+    {
+        // Not heard yet; long gone; the wrong way round; no number at all.
+        cleaner.claim (time + 1, time + 100000);
+        cleaner.orderClick (time + 1, time + 200, 0.9f, false);
+        cleaner.claim (time - 200000, time - 100000);
+        cleaner.orderClick (time - 100000, time - 99000, 0.9f, true);
+        cleaner.claim (time - 10, time - 20);
+        cleaner.orderClick (time - 10, time - 20, 0.9f, false);
+        cleaner.claim (std::numeric_limits<std::int64_t>::min(), -1);
+        cleaner.orderClick (time - 100, time - 50, std::numeric_limits<float>::quiet_NaN(), false);
+    });
+
+    CHECK (identical (alone.out, 0, told.out, 0));
 }

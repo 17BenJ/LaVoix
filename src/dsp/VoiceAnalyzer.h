@@ -92,6 +92,11 @@ public:
         have been heard. */
     float getSibilantFrequencyHz() const noexcept { return sibilantHz; }
 
+    /** Where this voice was heard to hiss before. Taken only as long as
+        the analysis has learnt nothing of its own about it; it goes on
+        learning from there. */
+    void suggestSibilantFrequencyHz (float frequencyHz) noexcept;
+
 private:
     friend class VoiceView;
 
@@ -160,6 +165,7 @@ private:
     float crossings = 0.0f, crossingTime = 0.0f;
     float sibilance = 0.0f;
     float sibilantHz = defaultSibilantHz;
+    bool sibilantLearnt = false; // by listening, since reset()
 };
 
 //==============================================================================

@@ -1196,3 +1196,260 @@ TEST_CASE ("après reset, les nettoyages partent des réglages du moment, pas de
         CHECK (differences (out, input, late, note.getNumSamples()) == 0);
     }
 }
+
+//==============================================================================
+// Orders: what a scan knows of the sound, told to the path while the sound
+// is still waiting in it.
+namespace
+{
+struct Told
+{
+    juce::AudioBuffer<float> out;
+    float pop = 0.0f, breath = 0.0f; // the strongest reductions read
+    bool click = false;
+    long allocations = 0;
+};
+
+/** The cleaners alone, all the way up. */
+SignalPath::Settings cleanersOnly()
+{
+    SignalPath::Settings settings;
+    settings.deEsserOn = settings.tuneOn = false;
+    settings.popOn = settings.mouthOn = settings.breathOn = true;
+    settings.popAmount = settings.breathAmount = 1.0f;
+    return settings;
+}
+
+using GiveOrders = std::function<void (CleanerOrders&, std::int64_t first, std::int64_t last)>;
+
+/** `in` through the path by blocks of 240. Before each block, `orders` is
+    handed the 240 samples that came in about a tenth of a second earlier,
+    as the plugin does. */
+Told throughTold (const juce::AudioBuffer<float>& in, const GiveOrders& orders,
+                  const SignalPath::Settings& settings = cleanersOnly())
+{
+    SignalPath path;
+    path.prepare (sampleRate, 1);
+
+    Told told;
+    told.out.makeCopyOf (in);
+
+    for (int position = 0; position + 240 <= in.getNumSamples(); position += 240)
+    {
+        float* channel[1] = { told.out.getWritePointer (0, position) };
+        const std::int64_t last = path.getInputTime() - 1 - at (0.105);
+
+        {
+            const AllocationGuard guard;
+
+            if (orders != nullptr && last >= 239)
+                orders (path.getOrders(), last - 239, last);
+
+            path.process (channel, 1, 240, settings);
+            told.allocations += guard.getCount();
+        }
+
+        told.pop = juce::jmax (told.pop, path.readPopReductionDb());
+        told.breath = juce::jmax (told.breath, path.readBreathReductionDb());
+        told.click = told.click || path.readMouthClick();
+    }
+
+    return told;
+}
+
+juce::AudioBuffer<float> roomAlone (double seconds)
+{
+    auto room = quiet (seconds);
+    addRoom (room, -70.0f);
+    return room;
+}
+} // namespace
+
+TEST_CASE ("les ordres passent par la chaîne", "[cleaning]")
+{
+    const auto room = roomAlone (1.2);
+
+    // Left alone, the cleaners find nothing in a room.
+    const auto alone = throughTold (room, nullptr);
+    REQUIRE (juce::exactlyEqual (alone.pop, 0.0f));
+    REQUIRE (juce::exactlyEqual (alone.breath, 0.0f));
+    REQUIRE_FALSE (alone.click);
+
+    const auto told = throughTold (room, [] (CleanerOrders& orders, std::int64_t first, std::int64_t last)
+    {
+        if (first < at (0.2) || last >= at (0.9))
+            return;
+
+        orders.claim (first, last);
+
+        for (auto time = first; time <= last; ++time)
+        {
+            if (time >= at (0.30) && time < at (0.36))
+                orders.pop (time, 1.0f, false);
+
+            if (time == at (0.42))
+                orders.click (time, time + at (0.004), 0.9f, false);
+
+            if (time >= at (0.50) && time < at (0.70))
+                orders.breath (time, 1.0f, -20.0f, 30.0f, false);
+        }
+    });
+
+    CHECK (told.pop >= 23.0f);
+    CHECK (told.click);
+    CHECK (told.breath == Approx (30.0f).margin (0.1f));
+
+    // And it is heard, in front of the sound it was said of.
+    CHECK (outLevelDb (alone.out, 0.52, 0.68) - outLevelDb (told.out, 0.52, 0.68) == Approx (30.0).margin (0.5));
+    CHECK (outLevelDb (alone.out, 0.4205, 0.4235) - outLevelDb (told.out, 0.4205, 0.4235) >= 15.0);
+    CHECK (sameAsItWentIn (told.out, room, 0.0, 0.25));
+    CHECK (sameAsItWentIn (told.out, room, 0.75, 0.95));
+}
+
+TEST_CASE ("une prise entièrement prise sans ordre ressort telle qu'elle est entrée", "[cleaning]")
+{
+    const auto take = makeTake();
+
+    // The cleaners do find things in it...
+    const auto alone = throughTold (take.sound, nullptr);
+    REQUIRE (alone.pop > 3.0f);
+    REQUIRE (alone.breath > 10.0f);
+    REQUIRE (alone.click);
+
+    // ...and none of it is done where somebody else has the say.
+    const auto claimed = throughTold (take.sound, [] (CleanerOrders& orders, std::int64_t first, std::int64_t last)
+    {
+        orders.claim (first, last);
+    });
+
+    CHECK (juce::exactlyEqual (claimed.pop, 0.0f));
+    CHECK (juce::exactlyEqual (claimed.breath, 0.0f));
+    CHECK_FALSE (claimed.click);
+    CHECK (sameAsItWentIn (claimed.out, take.sound, 0.0, Take::length));
+}
+
+TEST_CASE ("des ordres hors de portée sont ignorés", "[cleaning]")
+{
+    const auto take = makeTake();
+    const float nothing = std::numeric_limits<float>::quiet_NaN();
+    const float endless = std::numeric_limits<float>::infinity();
+
+    SECTION ("pas encore entendu, trop ancien, à l'envers : le son est celui des modules seuls")
+    {
+        const auto alone = throughTold (take.sound, nullptr);
+
+        const auto told = throughTold (take.sound, [=] (CleanerOrders& orders, std::int64_t first, std::int64_t last)
+        {
+            const std::int64_t now = last + at (0.105);
+
+            // Not heard yet
+            orders.claim (now + 1, now + 100000);
+            orders.pop (now + 1, 1.0f, true);
+            orders.click (now + 1, now + 200, 0.9f, false);
+            orders.breath (now + 1, 1.0f, -20.0f, 40.0f, true);
+
+            // Long gone
+            orders.claim (now - 200000, now - 100000);
+            orders.pop (now - 100000, 1.0f, true);
+            orders.click (now - 100000, now - 99800, 0.9f, true);
+            orders.breath (now - 100000, 1.0f, -20.0f, 40.0f, true);
+            orders.claim (std::numeric_limits<std::int64_t>::min(), -1);
+
+            // The wrong way round
+            orders.claim (last, first);
+            orders.click (last, first, 0.9f, false);
+
+            // No numbers at all
+            orders.pop (first, nothing, true);
+            orders.click (first, last, nothing, false);
+            orders.breath (first, nothing, nothing, nothing, true);
+            orders.voiceHisses (nothing);
+        });
+
+        CHECK (identical (alone.out, 0, told.out, 0));
+    }
+
+    SECTION ("des ordres sans queue ni tête dans une étendue prise : comme si rien n'avait été ordonné")
+    {
+        const auto claimed = throughTold (take.sound, [] (CleanerOrders& orders, std::int64_t first, std::int64_t last)
+        {
+            orders.claim (first, last);
+        });
+
+        const auto told = throughTold (take.sound, [=] (CleanerOrders& orders, std::int64_t first, std::int64_t last)
+        {
+            orders.claim (first, last);
+
+            for (auto time = first; time <= last; ++time)
+            {
+                orders.pop (time, nothing, true);
+                orders.pop (time, -1.0f, true);
+                orders.breath (time, nothing, -20.0f, 40.0f, true);
+                orders.breath (time, 1.0f, nothing, 40.0f, false);
+                orders.breath (time, 1.0f, -20.0f, endless, false);
+                orders.breath (time, -1.0f, -20.0f, 40.0f, true);
+            }
+
+            orders.click (first, last, nothing, true);
+            orders.click (first, last, endless, false);
+            orders.click (first, last, -0.5f, false);
+        });
+
+        CHECK (allFinite (told.out));
+        CHECK (identical (claimed.out, 0, told.out, 0));
+    }
+
+    SECTION ("un ordre trop fort est ramené dans les bornes")
+    {
+        const auto room = roomAlone (1.0);
+
+        const auto told = throughTold (room, [] (CleanerOrders& orders, std::int64_t first, std::int64_t last)
+        {
+            orders.claim (first, last);
+
+            for (auto time = first; time <= last; ++time)
+            {
+                if (time >= at (0.30) && time < at (0.36))
+                    orders.pop (time, 50.0f, false);
+
+                if (time >= at (0.50) && time < at (0.70))
+                    orders.breath (time, 50.0f, 500.0f, 500.0f, true);
+            }
+
+            if (first <= at (0.42) && at (0.42) <= last)
+                orders.click (at (0.42), at (0.424), 50.0f, false);
+        });
+
+        CHECK (allFinite (told.out));
+        CHECK (told.pop <= AntiPop::maxReductionDb + 0.01f);
+        CHECK (told.breath <= BreathControl::maxReductionDb + 0.01f);
+
+        // The click: 30 dB at the deepest, not a hole.
+        CHECK (levelDb (told.out.getReadPointer (0, at (0.4205) + latency), at (0.003)) >= -70.0 - 31.0);
+    }
+}
+
+TEST_CASE ("donner des ordres : aucune allocation", "[cleaning]")
+{
+    const auto take = makeTake();
+
+    const auto told = throughTold (take.sound, [] (CleanerOrders& orders, std::int64_t first, std::int64_t last)
+    {
+        orders.claim (first, last);
+        orders.voiceHisses (5200.0f);
+
+        for (auto time = first; time <= last; ++time)
+        {
+            orders.pop (time, 0.5f, (time & 1024) != 0);
+            orders.breath (time, 0.5f, -20.0f, 40.0f, (time & 2048) != 0);
+        }
+
+        orders.click (first, first + 96, 0.9f, false);
+        orders.click (first + 120, last, 0.9f, true);
+    });
+
+    CHECK (told.allocations == 0);
+    CHECK (told.pop > 0.0f);
+    CHECK (told.breath > 0.0f);
+    CHECK (told.click);
+}

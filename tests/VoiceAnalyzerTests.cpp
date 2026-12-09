@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 using Catch::Approx;
@@ -437,6 +438,49 @@ TEST_CASE ("la fréquence des sifflantes suit la voix", "[analyzer]")
     listen (analyzer, synthSibilant (sampleRate, 14400, 8000.0, 0.2f, 3u));
     CHECK (analyzer.getSibilantFrequencyHz() >= 6800.0f);
     CHECK (analyzer.getSibilantFrequencyHz() <= 9600.0f);
+}
+
+TEST_CASE ("une place des sifflantes soufflée ne sert que si rien n'a été appris", "[analyzer]")
+{
+    VoiceAnalyzer analyzer;
+    analyzer.prepare (sampleRate);
+
+    // Nothing heard yet: what is whispered is taken, and what comes later too.
+    analyzer.suggestSibilantFrequencyHz (5200.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (5200.0f));
+    analyzer.suggestSibilantFrequencyHz (5400.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (5400.0f));
+
+    // A note teaches nothing about the hiss.
+    listen (analyzer, voiceAt (sampleRate, 57.0, 0.2));
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (5400.0f));
+
+    // The analysis goes on learning from there...
+    listen (analyzer, synthSibilant (sampleRate, 14400, 8000.0, 0.2f, 3u));
+    const float learnt = analyzer.getSibilantFrequencyHz();
+    CHECK (learnt >= 6800.0f);
+    CHECK (learnt <= 9600.0f);
+
+    // ...and once it has heard this voice hiss, it knows better.
+    analyzer.suggestSibilantFrequencyHz (5200.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (learnt).margin (0.0));
+
+    // Forgotten: taken again.
+    analyzer.reset();
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (6500.0f));
+    analyzer.suggestSibilantFrequencyHz (5200.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (5200.0f));
+
+    // Nonsense is not taken; out of bounds is brought back to them.
+    analyzer.reset();
+    analyzer.suggestSibilantFrequencyHz (std::numeric_limits<float>::quiet_NaN());
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (6500.0f));
+    analyzer.suggestSibilantFrequencyHz (0.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (6500.0f));
+    analyzer.suggestSibilantFrequencyHz (100000.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (10000.0f));
+    analyzer.suggestSibilantFrequencyHz (50.0f);
+    CHECK (analyzer.getSibilantFrequencyHz() == Approx (4000.0f));
 }
 
 TEST_CASE ("reset : la même écoute donne exactement le même résultat", "[analyzer]")

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Ahead.h"
 #include "BreathJudge.h"
 #include "Findings.h"
 #include "VoiceAnalyzer.h"
@@ -71,6 +72,19 @@ public:
         needs to decide about it. */
     int getFindingsDelaySamples() const noexcept;
 
+    /** What somebody who knows the sound already has to say about it,
+        while it is still waiting: from `first` to `last` (input times),
+        the breaths are those told with orderBreath(), and what the judge
+        decided is left alone. Out of reach - not heard yet, or already
+        played - nothing happens. Not while hear() or process() runs. */
+    void claim (std::int64_t first, std::int64_t last) noexcept;
+
+    /** How much of a breath the sample at `time` is (0 to 1), its level
+        next to the singing's (dB, negative: quieter) and above the room's:
+        what the judge decides for a step. `inFull`: down to the room,
+        whatever Quantité says - unless it says 0. */
+    void orderBreath (std::int64_t time, float weight, float underVoiceDb, float aboveRoomDb, bool inFull) noexcept;
+
 private:
     /** Second-order filter keeping what lies above its frequency. */
     struct HighPass
@@ -90,6 +104,13 @@ private:
 
         float a1 = 0.0f, a2 = 0.0f, a3 = 0.0f, damping = 0.0f;
         float s1 = 0.0f, s2 = 0.0f;
+    };
+
+    /** What was ordered for a sample. */
+    struct Told
+    {
+        bool claimed = false, inFull = false;
+        float weight = 0.0f, underVoice = 0.0f, aboveRoom = 0.0f;
     };
 
     float knot (std::int64_t index) const noexcept;
@@ -114,4 +135,10 @@ private:
     std::int64_t knotStep = -1;
     float knotDrop = -1.0f, knotHere = 0.0f, knotNext = 0.0f;
     float shownReductionDb = 0.0f;
+
+    // What was ordered, by input time, and how much of the say it has now
+    AheadOf<Told> told;
+    float scanMix = 0.0f, scanStep = 1.0f;
+    float toldReduction = 0.0f; // the last one ordered, in dB
+    float fullMix = 1.0f;       // 0 while Quantité says 0: then nothing goes "in full" either
 };

@@ -56,6 +56,17 @@ public:
     /** How long after an instant its strength has been told. */
     int getFindingsDelaySamples() const noexcept { return seenLate + popInterval; }
 
+    /** What somebody who knows the sound already has to say about it,
+        while it is still waiting: from `first` to `last` (input times),
+        the pops are those told with orderPop(), and what hear() found is
+        left alone. Out of reach - not heard yet, or the cut for it already
+        decided - nothing happens. Not while hear() or process() runs. */
+    void claim (std::int64_t first, std::int64_t last) noexcept;
+
+    /** The pop going by at `time` is this strong (0 to 1). `inFull`: all
+        of it goes, whatever Quantité says - unless it says 0. */
+    void orderPop (std::int64_t time, float strength, bool inFull) noexcept;
+
 private:
     /** Second-order low-pass, steady however low it is tuned. */
     struct LowPass
@@ -75,6 +86,13 @@ private:
 
         double a1 = 0.0, a2 = 0.0, a3 = 0.0;
         double s1 = 0.0, s2 = 0.0;
+    };
+
+    /** What was ordered for a sample. */
+    struct Told
+    {
+        bool claimed = false, inFull = false;
+        float strength = 0.0f;
     };
 
     static float towards (float value, float target, float up, float down) noexcept;
@@ -101,6 +119,11 @@ private:
     int lead = 0;     // how long before a burst the cut must be in place
     int popInterval = 48;
     CleanerFindings* findings = nullptr;
+
+    // What was ordered, by input time
+    AheadOf<Told> told;
+    int fullLeft = 0;        // samples for which all of the pop still goes
+    float fullDepth = 0.0f;  // the depth of Quantité all the way up
 
     // Applying
     float heldStrength = 0.0f;

@@ -1126,3 +1126,256 @@ TEST_CASE ("allumer, éteindre, Écoute, Quantité en plein souffle : chaque cha
         CHECK (steepest (up) <= 0.5f);
     }
 }
+
+//==============================================================================
+// Orders: what a scan knows of the sound, told while it is still waiting.
+namespace
+{
+// An order comes about a tenth of a second after its sound came in.
+constexpr double ordersLag = 0.110;
+
+/** Through the breath control, with `orders (sample, module)` called for
+    each sample a tenth of a second after it came in. */
+Cleaned cleanTold (const juce::AudioBuffer<float>& in, const BreathControl::Settings& settings,
+                   const std::function<void (std::int64_t, BreathControl&)>& orders)
+{
+    return clean (in, settings, 0.5f, sampleRate, [&] (std::int64_t time, BreathControl& control)
+    {
+        const std::int64_t sample = time - 1 - at (ordersLag);
+
+        if (sample >= 0)
+            orders (sample, control);
+    });
+}
+
+/** What the judge decided for each step of `in`, as the module went through it. */
+std::vector<BreathJudge::Decision> decisionsFor (const juce::AudioBuffer<float>& in, const BreathControl::Settings& settings,
+                                                 int& stepSamples)
+{
+    std::vector<BreathJudge::Decision> decisions;
+
+    clean (in, settings, 0.5f, sampleRate, [&] (std::int64_t, BreathControl& control)
+    {
+        stepSamples = control.getStepSamples();
+
+        while ((std::int64_t) decisions.size() <= control.getJudge().getDecidedUpTo())
+            decisions.push_back (control.getJudge().getDecision ((std::int64_t) decisions.size()));
+    });
+
+    return decisions;
+}
+
+/** A breath told of from 1.3 to 1.75 s, in and out in 20 ms. */
+float toldWeight (std::int64_t sample)
+{
+    const double seconds = (double) sample / sampleRate;
+
+    if (seconds < breathFrom || seconds > breathTo)
+        return 0.0f;
+
+    return (float) juce::jmin (1.0, (seconds - breathFrom) / 0.02, (breathTo - seconds) / 0.02);
+}
+
+/** Claims 1.1 to 2 s and tells a breath 20 dB under the singing, 40 above the room. */
+std::function<void (std::int64_t, BreathControl&)> tellBreath (bool inFull)
+{
+    return [inFull] (std::int64_t sample, BreathControl& control)
+    {
+        if (sample < at (1.1) || sample > at (2.0))
+            return;
+
+        control.claim (sample, sample);
+
+        if (const float weight = toldWeight (sample); weight > 0.0f)
+            control.orderBreath (sample, weight, -20.0f, 40.0f, inFull);
+    };
+}
+} // namespace
+
+TEST_CASE ("une respiration ordonnée descend comme si elle avait été trouvée", "[breath]")
+{
+    const auto in = scene();
+    const auto settings = settingsWith (0.6f);
+    const auto alone = clean (in, settings);
+    REQUIRE (lossDb (in, alone.out, breathFrom + 0.05, breathTo - 0.05) >= 10.0);
+
+    // What the judge decided, to be said again sample by sample: in a
+    // straight line between the middles of two steps.
+    int step = 0;
+    const auto decisions = decisionsFor (in, settings, step);
+    REQUIRE (step > 0);
+
+    // The same breath with nothing sung around it: the module, which has
+    // no voice to measure it by, leaves it alone. Whatever goes was ordered.
+    auto breathOnly = silence (3.0);
+    mixIn (breathOnly, breath (breathTo - breathFrom), breathFrom, sampleRate);
+    REQUIRE (identical (breathOnly, 0, clean (breathOnly, settings).out, 0));
+
+    const auto told = cleanTold (breathOnly, settings, [&] (std::int64_t sample, BreathControl& control)
+    {
+        if (sample < at (1.1) || sample > at (2.0))
+            return;
+
+        control.claim (sample, sample);
+
+        const std::int64_t past = sample - step / 2;
+        const auto index = (size_t) (past / step);
+        const float along = (float) (past - (std::int64_t) index * step) / (float) step;
+
+        if (index + 1 >= decisions.size())
+            return;
+
+        const auto& here = decisions[index];
+        const auto& next = decisions[index + 1];
+        const float weight = here.weight + along * (next.weight - here.weight);
+
+        // A step that is no breath has no levels to speak of: those of its neighbour.
+        const auto& a = here.weight > 0.0f ? here : next;
+        const auto& b = next.weight > 0.0f ? next : here;
+
+        if (weight > 0.0f)
+            control.orderBreath (sample, weight, a.underVoice + along * (b.underVoice - a.underVoice),
+                                 a.aboveRoom + along * (b.aboveRoom - a.aboveRoom), false);
+    });
+
+    CHECK (lossDb (breathOnly, told.out, breathFrom, breathTo)
+               == Approx (lossDb (in, alone.out, breathFrom, breathTo)).margin (0.5));
+    CHECK (lossDb (breathOnly, told.out, breathFrom + 0.05, breathTo - 0.05)
+               == Approx (lossDb (in, alone.out, breathFrom + 0.05, breathTo - 0.05)).margin (0.5));
+    CHECK (sameBetween (breathOnly, told.out, 0.0, breathFrom - 0.05));
+    CHECK (sameBetween (breathOnly, told.out, breathTo + 0.05, 3.0));
+}
+
+TEST_CASE ("dans une étendue prise sans ordre, la respiration trouvée par le module reste", "[breath]")
+{
+    const auto in = scene();
+    REQUIRE (lossDb (in, clean (in, settingsWith (1.0f)).out, breathFrom, breathTo) >= 40.0);
+
+    const auto told = cleanTold (in, settingsWith (1.0f), [] (std::int64_t sample, BreathControl& control)
+    {
+        if (sample >= at (1.1) && sample <= at (2.0))
+            control.claim (sample, sample);
+    });
+
+    CHECK (sameBetween (in, told.out, 0.0, 3.0));
+    CHECK (juce::exactlyEqual (highestReduction (told, 1.15, 1.95), 0.0f));
+}
+
+TEST_CASE ("respiration retirée en entier : jusqu'au bruit de la pièce quelle que soit Quantité, sauf à 0", "[breath]")
+{
+    const auto in = scene();
+
+    SECTION ("Quantité 20 % : le plafond est au-dessus d'elle, elle ne bouge pas ; en entier, 40 dB")
+    {
+        const auto usual = cleanTold (in, settingsWith (0.2f), tellBreath (false));
+        CHECK (juce::exactlyEqual (highestReduction (usual, 1.0, 2.0), 0.0f));
+        CHECK (sameBetween (in, usual.out, 1.0, 2.0));
+
+        const auto whole = cleanTold (in, settingsWith (0.2f), tellBreath (true));
+        CHECK (highestReduction (whole, breathFrom, breathTo) == Approx (40.0f).margin (0.01f));
+        CHECK (lowestReduction (whole, breathFrom + 0.03, breathTo - 0.03) == Approx (40.0f).margin (0.01f));
+        CHECK (lossDb (in, whole.out, breathFrom + 0.03, breathTo - 0.03) == Approx (40.0).margin (0.1));
+    }
+
+    SECTION ("Quantité 100 % : la même chose, en entier ou non")
+    {
+        const auto usual = cleanTold (in, settingsWith (1.0f), tellBreath (false));
+        const auto whole = cleanTold (in, settingsWith (1.0f), tellBreath (true));
+        CHECK (highestReduction (usual, breathFrom, breathTo) == Approx (40.0f).margin (0.01f));
+        CHECK (identical (usual.out, 0, whole.out, 0));
+    }
+
+    SECTION ("Quantité 0 : rien")
+    {
+        const auto whole = cleanTold (in, settingsWith (0.0f), tellBreath (true));
+        CHECK (juce::exactlyEqual (highestReduction (whole, 0.0, 3.0), 0.0f));
+        CHECK (identical (in, 0, whole.out, 0));
+    }
+
+    SECTION ("module éteint : rien")
+    {
+        const auto whole = cleanTold (in, settingsWith (1.0f, false, false), tellBreath (true));
+        CHECK (identical (in, 0, whole.out, 0));
+    }
+}
+
+TEST_CASE ("d'une étendue prise à une étendue libre, la réduction glisse sans saut", "[breath]")
+{
+    // Room noise; 60 dB ordered from the first sample claimed to the last.
+    const auto in = room (1.5, -60.0);
+
+    const auto told = cleanTold (in, settingsWith (1.0f), [] (std::int64_t sample, BreathControl& control)
+    {
+        if (sample < at (0.5) || sample >= at (1.0))
+            return;
+
+        control.claim (sample, sample);
+        control.orderBreath (sample, 1.0f, -10.0f, 60.0f, false);
+    });
+
+    CHECK (highestReduction (told, 0.6, 0.9) == Approx (60.0f).margin (0.01f));
+    CHECK (lowestReduction (told, 0.52, 0.99) == Approx (60.0f).margin (0.01f));
+    CHECK (juce::exactlyEqual (highestReduction (told, 0.0, 0.499), 0.0f));
+    CHECK (juce::exactlyEqual (highestReduction (told, 1.02, 1.5), 0.0f));
+
+    // In and out in 10 ms: never faster.
+    float largest = 0.0f;
+
+    for (size_t i = 1; i < told.reduction.size(); ++i)
+        largest = juce::jmax (largest, std::abs (told.reduction[i] - told.reduction[i - 1]));
+
+    CHECK (largest <= 1.01f * 60.0f / (float) at (0.010));
+    CHECK (largest >= 0.5f * 60.0f / (float) at (0.010));
+}
+
+TEST_CASE ("respirations : Quantité qui tombe à 0 au milieu d'une respiration retirée en entier ne fait pas de saut", "[breath]")
+{
+    const auto in = scene();
+    const int foresight = foresightFor (sampleRate);
+
+    const auto told = clean (in, settingsWith (0.4f), 0.5f, sampleRate, [&] (std::int64_t time, BreathControl& control)
+    {
+        // The knob is at 0 for the sound from 1.5 s on; the module is told
+        // as the path tells it: with the settings of the sound being played.
+        if (time - foresight == at (1.5))
+            control.setSettings (settingsWith (0.0f));
+
+        const std::int64_t sample = time - 1 - at (ordersLag);
+
+        if (sample >= 0)
+            tellBreath (true) (sample, control);
+    });
+
+    CHECK (highestReduction (told, breathFrom + 0.03, 1.49) == Approx (40.0f).margin (0.01f));
+    CHECK (juce::exactlyEqual (highestReduction (told, 1.52, 3.0), 0.0f));
+
+    float largest = 0.0f;
+
+    for (size_t i = (size_t) at (1.4); i < (size_t) at (1.6); ++i)
+        largest = juce::jmax (largest, std::abs (told.reduction[i] - told.reduction[i - 1]));
+
+    // 40 dB go: never in less than a couple of milliseconds.
+    CHECK (largest <= 0.5f);
+}
+
+TEST_CASE ("respirations : des ordres hors de portée ne font rien", "[breath]")
+{
+    const auto in = scene();
+    const auto alone = clean (in, settingsWith (1.0f));
+
+    const auto told = clean (in, settingsWith (1.0f), 0.5f, sampleRate, [] (std::int64_t time, BreathControl& control)
+    {
+        // Not heard yet; long gone; the wrong way round; no number at all.
+        control.claim (time + 1, time + 100000);
+        control.orderBreath (time + 1, 1.0f, -20.0f, 40.0f, true);
+        control.claim (time - 200000, time - 100000);
+        control.orderBreath (time - 100000, 1.0f, -20.0f, 40.0f, true);
+        control.claim (time - 10, time - 20);
+        control.claim (std::numeric_limits<std::int64_t>::min(), -1);
+        control.orderBreath (time - 10, std::numeric_limits<float>::quiet_NaN(), -20.0f, 40.0f, false);
+        control.orderBreath (time - 11, 1.0f, std::numeric_limits<float>::quiet_NaN(), 40.0f, false);
+        control.orderBreath (time - 12, 1.0f, -20.0f, std::numeric_limits<float>::infinity(), false);
+    });
+
+    CHECK (identical (alone.out, 0, told.out, 0));
+}

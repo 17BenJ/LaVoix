@@ -70,6 +70,18 @@ public:
     /** How long after an instant every spike that holds it has been told. */
     int getFindingsDelaySamples() const noexcept;
 
+    /** What somebody who knows the sound already has to say about it,
+        while it is still waiting: from `first` to `last` (input times),
+        the clicks are those told with orderClick(), and what hear() found
+        is left alone. Out of reach - not heard yet, or already given back -
+        nothing happens. Not while hear() or process() runs. */
+    void claim (std::int64_t first, std::int64_t last) noexcept;
+
+    /** A click to erase, as CleanerFindings::mouthSpike tells of one: the
+        first and the last sample erased in full, how much of them (0 to 1),
+        and whether only the high part goes. */
+    void orderClick (std::int64_t firstSample, std::int64_t lastSample, float amount, bool underVoice) noexcept;
+
 private:
     /** Second-order filter keeping what lies above its frequency. */
     struct HighPass
@@ -101,6 +113,16 @@ private:
         std::int64_t sinceVoice = 0;      // samples from the voice last heard before it to its top
     };
 
+    /** What was ordered for a sample. */
+    struct Told
+    {
+        bool claimed = false;
+        float everything = 0.0f, highOnly = 0.0f;
+    };
+
+    template <typename Raise>
+    void spread (std::int64_t start, std::int64_t end, float amount, Raise&& raise) const noexcept;
+
     float slotAt (std::int64_t index) const noexcept;
     int slotsIn (double seconds) const noexcept;
     int longestSpikeAt (float sensitivityThen) const noexcept;
@@ -131,6 +153,10 @@ private:
     // What hear() decided, by input time: how much to take off everything,
     // and how much off the high part only
     Ahead everything, highOnly;
+
+    // What was ordered, by input time, and how much of the say it has now
+    AheadOf<Told> told;
+    float scanMix = 0.0f, scanStep = 1.0f;
 
     // Erasing
     std::array<std::vector<float>, maxChannels> kept; // each sample twice, to read a stretch in one go

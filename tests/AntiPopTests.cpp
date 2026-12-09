@@ -486,3 +486,167 @@ TEST_CASE ("un échantillon invalide ne dérègle pas l'anti-pop pour la suite",
     CHECK (finite);
     CHECK (reductionDb (in, out, 0.30, 0.35, 30.0, 150.0) >= 12.0);
 }
+
+//==============================================================================
+// Orders: what a scan knows of the sound, told while it is still waiting.
+namespace
+{
+// An order comes about a tenth of a second after its sound came in.
+constexpr double ordersLag = 0.110;
+
+/** Through the anti-pop, with `orders (sample, module)` called for each
+    sample a tenth of a second after it came in. */
+Cleaned cleanTold (const juce::AudioBuffer<float>& in, const AntiPop::Settings& settings,
+                   const std::function<void (std::int64_t, AntiPop&)>& orders)
+{
+    return clean (in, settings, sampleRate, [&] (std::int64_t time, AntiPop& antiPop)
+    {
+        const std::int64_t sample = time - 1 - at (ordersLag);
+
+        if (sample >= 0)
+            orders (sample, antiPop);
+    });
+}
+
+/** A held "a" from 0.1 to 1.1 s: nothing in it for the anti-pop. */
+juce::AudioBuffer<float> noteAlone()
+{
+    juce::AudioBuffer<float> sound (1, at (1.2));
+    sound.clear();
+    mixIn (sound, heldNote (57.0, 1.0), 0.1, sampleRate);
+    return sound;
+}
+
+constexpr double toldPopAt = 0.50, toldPopLength = 0.06;
+
+/** The pop told of: 60 ms, up to 1 in 10 ms, down in its last 10. */
+float toldStrength (std::int64_t sample)
+{
+    const double into = (double) (sample - at (toldPopAt)) / sampleRate;
+
+    if (into < 0.0 || into >= toldPopLength)
+        return 0.0f;
+
+    return (float) juce::jmin (1.0, (into + 1.0 / sampleRate) / 0.010, (toldPopLength - into) / 0.010);
+}
+
+/** Claims 0.3 to 0.9 s and tells the pop. */
+std::function<void (std::int64_t, AntiPop&)> tellPop (bool inFull)
+{
+    return [inFull] (std::int64_t sample, AntiPop& antiPop)
+    {
+        if (sample < at (0.3) || sample > at (0.9))
+            return;
+
+        antiPop.claim (sample, sample);
+
+        if (const float strength = toldStrength (sample); strength > 0.0f)
+            antiPop.orderPop (sample, strength, inFull);
+    };
+}
+
+float deepest (const Cleaned& cleaned, double from, double to)
+{
+    float highest = 0.0f;
+
+    for (int i = at (from); i < at (to); ++i)
+        highest = juce::jmax (highest, cleaned.reduction[(size_t) i]);
+
+    return highest;
+}
+} // namespace
+
+TEST_CASE ("un pop ordonné est atténué comme s'il avait été trouvé", "[antipop]")
+{
+    const auto in = noteAlone();
+    REQUIRE (identical (in, 0, clean (in, settingsWith (1.0f)).out, 0));
+
+    for (const float amount : { 1.0f, 0.5f })
+    {
+        INFO ("Quantité " << amount);
+        const auto told = cleanTold (in, settingsWith (amount), tellPop (false));
+
+        // As deep as a pop found at full strength: 24 dB at Quantité 100 %.
+        CHECK (deepest (told, toldPopAt, toldPopAt + toldPopLength) == Approx (24.0f * amount).margin (1.0f));
+
+        // The cut is in place when the pop starts: nine tenths open is 19.5 dB of the 24.
+        if (amount > 0.9f)
+            CHECK (told.reduction[(size_t) at (toldPopAt)] >= 19.4f);
+
+        // Nothing away from it, and the sound there is untouched.
+        CHECK (juce::exactlyEqual (deepest (told, 0.0, toldPopAt - 0.05), 0.0f));
+        CHECK (juce::exactlyEqual (deepest (told, toldPopAt + toldPopLength + 0.1, 1.2), 0.0f));
+
+        for (int i = 0; i < at (toldPopAt - 0.05); ++i)
+            REQUIRE (juce::exactlyEqual (told.out.getSample (0, i), in.getSample (0, i)));
+
+        // The bottom of the sound did go down while the pop went by.
+        CHECK_FALSE (identical (in, 0, told.out, 0));
+    }
+}
+
+TEST_CASE ("dans une étendue prise sans ordre, le pop trouvé par le module passe", "[antipop]")
+{
+    const auto in = scene();
+    REQUIRE (reductionDb (in, clean (in, settingsWith (1.0f)).out, 0.30, 0.35, 30.0, 150.0) >= 12.0);
+
+    const auto told = cleanTold (in, settingsWith (1.0f), [] (std::int64_t sample, AntiPop& antiPop)
+    {
+        if (sample >= at (0.2) && sample <= at (0.6))
+            antiPop.claim (sample, sample);
+    });
+
+    CHECK (identical (in, 0, told.out, 0));
+    CHECK (juce::exactlyEqual (deepest (told, 0.0, 1.0), 0.0f));
+}
+
+TEST_CASE ("pop retiré en entier : tout part quelle que soit Quantité, sauf à 0", "[antipop]")
+{
+    const auto in = noteAlone();
+
+    SECTION ("Quantité 25 %")
+    {
+        const auto usual = cleanTold (in, settingsWith (0.25f), tellPop (false));
+        const auto whole = cleanTold (in, settingsWith (0.25f), tellPop (true));
+
+        CHECK (deepest (usual, toldPopAt, toldPopAt + toldPopLength) == Approx (6.0f).margin (1.0f));
+        CHECK (deepest (whole, toldPopAt, toldPopAt + toldPopLength) >= 20.0f);
+        CHECK (whole.reduction[(size_t) at (toldPopAt)] >= 19.4f);
+
+        // Once it has gone by, nothing is left of the order.
+        CHECK (juce::exactlyEqual (deepest (whole, toldPopAt + toldPopLength + 0.1, 1.2), 0.0f));
+    }
+
+    SECTION ("Quantité 0")
+    {
+        const auto whole = cleanTold (in, settingsWith (0.0f), tellPop (true));
+        CHECK (juce::exactlyEqual (deepest (whole, 0.0, 1.2), 0.0f));
+        CHECK (identical (in, 0, whole.out, 0));
+    }
+
+    SECTION ("module éteint")
+    {
+        const auto whole = cleanTold (in, settingsWith (1.0f, false, false), tellPop (true));
+        CHECK (identical (in, 0, whole.out, 0));
+    }
+}
+
+TEST_CASE ("anti-pop : des ordres hors de portée ne font rien", "[antipop]")
+{
+    const auto in = scene();
+    const auto alone = clean (in, settingsWith (1.0f));
+
+    const auto told = clean (in, settingsWith (1.0f), sampleRate, [] (std::int64_t time, AntiPop& antiPop)
+    {
+        // Not heard yet; long gone; the wrong way round; no number at all.
+        antiPop.claim (time + 1, time + 100000);
+        antiPop.orderPop (time + 1, 1.0f, true);
+        antiPop.claim (time - 200000, time - 100000);
+        antiPop.orderPop (time - 100000, 1.0f, true);
+        antiPop.claim (time - 10, time - 20);
+        antiPop.claim (std::numeric_limits<std::int64_t>::min(), -1);
+        antiPop.orderPop (time - 10, std::numeric_limits<float>::quiet_NaN(), true);
+    });
+
+    CHECK (identical (alone.out, 0, told.out, 0));
+}

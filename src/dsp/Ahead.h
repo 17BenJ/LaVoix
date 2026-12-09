@@ -69,3 +69,69 @@ private:
     std::vector<float> values { 0.0f };
     std::int64_t now = -1;
 };
+
+/** The same for anything else there is one of per input sample: several
+    things decided together. A Value as new until something is written. */
+template <typename Value>
+class AheadOf
+{
+public:
+    /** `lengthSamples`: how many samples are kept, the newest included. */
+    void prepare (int lengthSamples)
+    {
+        values.assign ((size_t) std::max (1, lengthSamples), Value());
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        std::fill (values.begin(), values.end(), Value());
+        now = -1;
+        head = 0;
+    }
+
+    /** Once per input sample: that sample becomes the newest, with nothing
+        decided about it yet. The first call makes it time 0. */
+    void advance() noexcept
+    {
+        ++now;
+        head = head + 1 == values.size() ? 0 : head + 1;
+        values[head] = Value();
+    }
+
+    /** The time of the newest sample; -1 before the first advance(). */
+    std::int64_t getNow() const noexcept { return now; }
+
+    /** The time of the oldest sample still kept. */
+    std::int64_t getOldest() const noexcept { return std::max (std::int64_t (0), now + 1 - (std::int64_t) values.size()); }
+
+    /** Where to write what is decided for the sample of `time`; nullptr for
+        a sample not heard yet, or too old to be kept. */
+    Value* find (std::int64_t time) noexcept
+    {
+        return holds (time) ? &values[slot (time)] : nullptr;
+    }
+
+    /** What was decided for the sample of `time`; a Value as new if
+        nothing was, or if it is out of reach. */
+    Value read (std::int64_t time) const noexcept
+    {
+        return holds (time) ? values[slot (time)] : Value();
+    }
+
+private:
+    bool holds (std::int64_t time) const noexcept
+    {
+        return time >= 0 && time <= now && time > now - (std::int64_t) values.size();
+    }
+
+    size_t slot (std::int64_t time) const noexcept
+    {
+        const auto back = (size_t) (now - time);
+        return head >= back ? head - back : head + values.size() - back;
+    }
+
+    std::vector<Value> values { Value() };
+    std::int64_t now = -1;
+    size_t head = 0;
+};

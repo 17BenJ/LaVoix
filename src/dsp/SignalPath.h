@@ -4,6 +4,7 @@
 #include "BreathControl.h"
 #include "DeEsser.h"
 #include "MouthCleaner.h"
+#include "Orders.h"
 #include "PitchCorrector.h"
 #include "PitchHistory.h"
 #include "PitchShifter.h"
@@ -34,7 +35,8 @@
 
     Whatever is switched on, the sound comes out getLatencySamples() late,
     and with everything switched off it comes out exactly as it went in. */
-class SignalPath final : private PitchShifter::CycleListener
+class SignalPath final : private PitchShifter::CycleListener,
+                         private CleanerOrders
 {
 public:
     struct Settings
@@ -139,6 +141,10 @@ public:
         what the cleaners' findings are dated with. Audio thread. */
     std::int64_t getInputTime() const noexcept { return clock; }
 
+    /** Where to tell the cleaners what to do with sound that is still
+        waiting, by input time. Audio thread, between two process(). */
+    CleanerOrders& getOrders() noexcept { return *this; }
+
 private:
     static constexpr double tuneFadeSeconds = 0.02;
 
@@ -164,6 +170,12 @@ private:
         size_t position = 0;
         float emptyValue = 0.0f;
     };
+
+    void claim (std::int64_t first, std::int64_t last) noexcept override;
+    void pop (std::int64_t time, float strength, bool inFull) noexcept override;
+    void click (std::int64_t firstSample, std::int64_t lastSample, float amount, bool underVoice) noexcept override;
+    void breath (std::int64_t time, float weight, float underVoiceDb, float aboveRoomDb, bool inFull) noexcept override;
+    void voiceHisses (float sibilantHz) noexcept override;
 
     float cycleFound (bool voiced, float midiNote, float seconds) noexcept override;
     void extraRatiosFor (bool voiced, float midiNote, float leadRatio, float* ratios) noexcept override;

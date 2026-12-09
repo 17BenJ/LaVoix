@@ -14,10 +14,14 @@ constexpr double listenDamping[] = { 1.8478, 0.7654 }; // two sections, flat dow
 
 // Applying
 constexpr double depthSeconds = 0.010;
+constexpr double scanSeconds = 0.010; // what was ordered takes over from what was found, and back, in this long
 constexpr double onSeconds = 0.010;
 constexpr double listenSeconds = 0.005;
 
 constexpr std::int64_t never = std::numeric_limits<std::int64_t>::min() / 2;
+
+// The ceiling of Quantité all the way up, for what is ordered to go in full.
+const float fullDrop = BreathJudge::dropFor (1.0f);
 
 float towards (float value, float target, float step) noexcept
 {
@@ -59,6 +63,8 @@ void BreathControl::prepare (double newSampleRate, int, int foresightSamples)
     judge.prepare (sampleRate, stepLength, foresight);
 
     depthStep = 1.0f / (float) juce::jmax (1, (int) std::lround (depthSeconds * sampleRate));
+    scanStep = 1.0f / (float) juce::jmax (1, (int) std::lround (scanSeconds * sampleRate));
+    told.prepare (foresight + 1);
     onStep = 1.0f / (float) juce::jmax (1, (int) std::lround (onSeconds * sampleRate));
     listenStep = 1.0f / (float) juce::jmax (1, (int) std::lround (listenSeconds * sampleRate));
 
@@ -82,6 +88,10 @@ void BreathControl::reset() noexcept
     knotStep = never;
     knotHere = knotNext = 0.0f;
     shownReductionDb = 0.0f;
+
+    told.reset();
+    scanMix = toldReduction = 0.0f;
+    fullMix = settings.amount > 0.0f ? 1.0f : 0.0f;
 }
 
 void BreathControl::setSettings (const Settings& newSettings) noexcept
@@ -114,6 +124,7 @@ void BreathControl::hear (float monoSample, const VoiceAnalyzer& analyzer) noexc
     energySum += (double) sample * sample;
     sibilanceSum += between0and1 (analyzer.getSibilance());
     ++heard;
+    told.advance();
 
     if (++inStep < stepLength)
         return;
@@ -185,6 +196,23 @@ void BreathControl::process (const float* input, float* output, int numChannels)
             reduction = knotHere + (knotNext - knotHere) * (float) (pastFirstMiddle - index * stepLength) / (float) stepLength;
     }
 
+    // Where somebody else has the say, what was ordered takes over from
+    // what the judge decided, in a hundredth of a second; and back from the
+    // last thing ordered when the say ends.
+    const Told order = told.read (played);
+    scanMix = towards (scanMix, order.claimed ? 1.0f : 0.0f, scanStep);
+    fullMix = towards (fullMix, settings.amount > 0.0f ? 1.0f : 0.0f, depthStep);
+
+    if (order.claimed)
+    {
+        // In full: the ceiling of Quantité all the way up - unless Quantité says nothing goes.
+        const float ceiling = order.inFull ? drop + fullMix * (fullDrop - drop) : drop;
+        toldReduction = BreathJudge::reductionDb ({ order.weight, order.underVoice, order.aboveRoom }, ceiling);
+    }
+
+    if (scanMix > 0.0f)
+        reduction += scanMix * (toldReduction - reduction);
+
     shownReductionDb = reduction * onMix;
 
     const bool untouched = (juce::exactlyEqual (reduction, 0.0f) || juce::exactlyEqual (onMix, 0.0f))
@@ -208,4 +236,27 @@ void BreathControl::process (const float* input, float* output, int numChannels)
 
     for (int ch = channels; ch < numChannels; ++ch)
         output[ch] = input[ch];
+}
+
+//==============================================================================
+void BreathControl::claim (std::int64_t first, std::int64_t last) noexcept
+{
+    last = juce::jmin (last, told.getNow());
+
+    for (auto time = juce::jmax (first, told.getOldest()); time <= last; ++time)
+        told.find (time)->claimed = true;
+}
+
+void BreathControl::orderBreath (std::int64_t time, float weight, float underVoiceDb, float aboveRoomDb, bool inFull) noexcept
+{
+    if (! (weight > 0.0f) || ! std::isfinite (weight) || ! std::isfinite (underVoiceDb) || ! std::isfinite (aboveRoomDb))
+        return;
+
+    if (auto* place = told.find (time))
+    {
+        place->weight = juce::jmin (1.0f, weight);
+        place->underVoice = underVoiceDb;
+        place->aboveRoom = aboveRoomDb;
+        place->inFull = inFull;
+    }
 }

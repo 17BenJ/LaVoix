@@ -74,6 +74,8 @@ void AntiPop::prepare (double newSampleRate, int, int foresightSamples)
     seenLate = juce::jmin (foresight, samplesIn (seenLateSeconds, sampleRate));
     lead = juce::jmin (foresight - seenLate, samplesIn (leadSeconds, sampleRate));
     strengths.prepare (foresight + 1);
+    told.prepare (foresight + 1);
+    fullDepth = 1.0f - std::pow (10.0f, -maxReductionDb / 40.0f);
     popInterval = samplesIn (0.001, sampleRate);
 
     fastCoefficient = 1.0f - (float) std::exp (-1.0 / (fastSeconds * sampleRate));
@@ -105,6 +107,8 @@ void AntiPop::reset() noexcept
     burstPeak = burstBase = 0.0f;
     burstAge = 0;
     strengths.reset();
+    told.reset();
+    fullLeft = 0;
 
     heldStrength = 0.0f;
     holdLeft = 0;
@@ -147,6 +151,7 @@ float AntiPop::cutoffCoefficient (float frequencyHz) const noexcept
 void AntiPop::hear (float monoSample, const VoiceAnalyzer&) noexcept
 {
     strengths.advance();
+    told.advance();
 
     double deep = monoSample;
 
@@ -218,7 +223,8 @@ void AntiPop::follow (const VoiceAnalyzer& analyzer) noexcept
     // well above it is taken for a note.
     const std::int64_t played = strengths.getNow() - foresight;
     const auto frame = analyzer.getFrameAt (analyzer.getSampleCount() - 1 - foresight);
-    const bool inBurst = strengths.read (played) > 0.0f;
+    const Told order = told.read (played);
+    const bool inBurst = (order.claimed ? order.strength : strengths.read (played)) > 0.0f;
     const bool sung = frame.voiced && frame.frequencyHz > (inBurst ? surelySungHz : 0.0f);
 
     cutoffTarget = sung ? cutoffCoefficient (juce::jmin (openCutoffHz, belowNote * frame.frequencyHz)) : openCutoff;
@@ -230,8 +236,17 @@ void AntiPop::process (const float* input, float* output, int numChannels, const
     const std::int64_t played = strengths.getNow() - foresight;
 
     // The strength found for a little later: the cut opens before the burst
-    // and stays until it has gone by.
-    const float strength = strengths.read (played + lead);
+    // and stays until it has gone by. Where somebody else has the say, the
+    // strength is the one that was ordered.
+    const Told order = told.read (played + lead);
+    const float strength = order.claimed ? order.strength : strengths.read (played + lead);
+
+    // Ordered to go in full: as deep as Quantité all the way up, from
+    // before the pop to its last sample - unless Quantité says nothing goes.
+    if (order.claimed && order.inFull && order.strength > 0.0f)
+        fullLeft = lead + 1;
+    else if (fullLeft > 0)
+        --fullLeft;
 
     if (strength >= heldStrength)
     {
@@ -248,7 +263,7 @@ void AntiPop::process (const float* input, float* output, int numChannels, const
     }
 
     opening = towards (opening, heldStrength, openStep, closeStep);
-    depth = towards (depth, depthTarget, depthStep, depthStep);
+    depth = towards (depth, fullLeft > 0 && depthTarget > 0.0f ? fullDepth : depthTarget, depthStep, depthStep);
     onMix = towards (onMix, settings.on ? 1.0f : 0.0f, onStep, onStep);
     listenMix = towards (listenMix, settings.on && settings.listen ? 1.0f : 0.0f, listenStep, listenStep);
 
@@ -291,4 +306,25 @@ void AntiPop::process (const float* input, float* output, int numChannels, const
 
     for (int ch = channels; ch < numChannels; ++ch)
         output[ch] = input[ch];
+}
+
+//==============================================================================
+void AntiPop::claim (std::int64_t from, std::int64_t to) noexcept
+{
+    to = juce::jmin (to, told.getNow());
+
+    for (auto time = juce::jmax (from, told.getOldest()); time <= to; ++time)
+        told.find (time)->claimed = true;
+}
+
+void AntiPop::orderPop (std::int64_t time, float strength, bool inFull) noexcept
+{
+    if (! (strength > 0.0f) || ! std::isfinite (strength))
+        return;
+
+    if (auto* place = told.find (time))
+    {
+        place->strength = juce::jmin (1.0f, strength);
+        place->inFull = inFull;
+    }
 }

@@ -46,6 +46,7 @@ constexpr double afterSeconds = 0.001;
 constexpr double edgeSeconds = 0.0005;
 constexpr double onSeconds = 0.010;
 constexpr double listenSeconds = 0.005;
+constexpr double scanSeconds = 0.001; // what was ordered takes over from what was found, and back, in this long
 
 float towards (float value, float target, float step) noexcept
 {
@@ -125,6 +126,8 @@ void MouthCleaner::prepare (double newSampleRate, int, int foresightSamples)
 
     everything.prepare (foresight + 1);
     highOnly.prepare (foresight + 1);
+    told.prepare (foresight + 1);
+    scanStep = 1.0f / (float) juce::jmax (1, (int) std::lround (scanSeconds * sampleRate));
 
     onStep = 1.0f / (float) juce::jmax (1, (int) std::lround (onSeconds * sampleRate));
     listenStep = 1.0f / (float) juce::jmax (1, (int) std::lround (listenSeconds * sampleRate));
@@ -142,6 +145,8 @@ void MouthCleaner::reset() noexcept
 
     everything.reset();
     highOnly.reset();
+    told.reset();
+    scanMix = 0.0f;
 
     for (auto& channel : kept)
         std::fill (channel.begin(), channel.end(), 0.0f);
@@ -173,6 +178,7 @@ void MouthCleaner::hear (float monoSample, const VoiceAnalyzer& analyzer) noexce
 {
     everything.advance();
     highOnly.advance();
+    told.advance();
 
     float height = std::abs (highPass.process (monoSample));
 
@@ -398,21 +404,27 @@ int MouthCleaner::getFindingsDelaySamples() const noexcept
     return (hindsight + longestSpikeAt (1.0f) + 2) * slotLength + beforeSamples + edgeSamples;
 }
 
-void MouthCleaner::erase (Ahead& where, std::int64_t firstSlot, std::int64_t lastSlot, float amount) noexcept
+/** A click from `start` to `end`, in samples: `amount` all along, and
+    rounded edges on either side. */
+template <typename Raise>
+void MouthCleaner::spread (std::int64_t start, std::int64_t end, float amount, Raise&& raise) const noexcept
 {
-    const std::int64_t start = firstSlot * slotLength - beforeSamples;
-    const std::int64_t end = (lastSlot + 1) * slotLength - 1 + afterSamples;
-
     for (std::int64_t time = start; time <= end; ++time)
-        where.raise (time, amount);
+        raise (time, amount);
 
     // Rounded edges
     for (int i = 1; i <= edgeSamples; ++i)
     {
         const float share = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) i / (float) (edgeSamples + 1));
-        where.raise (start - i, amount * share);
-        where.raise (end + i, amount * share);
+        raise (start - i, amount * share);
+        raise (end + i, amount * share);
     }
+}
+
+void MouthCleaner::erase (Ahead& where, std::int64_t firstSlot, std::int64_t lastSlot, float amount) noexcept
+{
+    spread (firstSlot * slotLength - beforeSamples, (lastSlot + 1) * slotLength - 1 + afterSamples, amount,
+            [&where] (std::int64_t time, float value) { where.raise (time, value); });
 }
 
 //==============================================================================
@@ -422,8 +434,19 @@ void MouthCleaner::process (const float* input, float* output, int numChannels) 
 
     // The sample given back now was heard `foresight` ago.
     const std::int64_t played = everything.getNow() - foresight;
-    const float offEverything = everything.read (played);
-    const float offHigh = highOnly.read (played);
+    float offEverything = everything.read (played);
+    float offHigh = highOnly.read (played);
+
+    // Where somebody else has the say, what was ordered takes over from
+    // what was found, within a millisecond.
+    const Told order = told.read (played);
+    scanMix = towards (scanMix, order.claimed ? 1.0f : 0.0f, scanStep);
+
+    if (scanMix > 0.0f)
+    {
+        offEverything += scanMix * (order.everything - offEverything);
+        offHigh += scanMix * (order.highOnly - offHigh);
+    }
 
     onMix = towards (onMix, settings.on ? 1.0f : 0.0f, onStep);
     listenMix = towards (listenMix, settings.on && settings.listen ? 1.0f : 0.0f, listenStep);
@@ -470,4 +493,33 @@ void MouthCleaner::process (const float* input, float* output, int numChannels) 
 
     for (int ch = channels; ch < numChannels; ++ch)
         output[ch] = input[ch];
+}
+
+//==============================================================================
+void MouthCleaner::claim (std::int64_t first, std::int64_t last) noexcept
+{
+    last = juce::jmin (last, told.getNow());
+
+    for (auto time = juce::jmax (first, told.getOldest()); time <= last; ++time)
+        told.find (time)->claimed = true;
+}
+
+void MouthCleaner::orderClick (std::int64_t firstSample, std::int64_t lastSample, float amount, bool underVoice) noexcept
+{
+    if (! (amount > 0.0f) || ! std::isfinite (amount))
+        return;
+
+    // All of it must have been heard, and its end must still be waiting.
+    if (lastSample < firstSample || lastSample > told.getNow() || lastSample < told.getOldest())
+        return;
+
+    spread (juce::jmax (firstSample, told.getOldest()), lastSample, juce::jmin (deepestCut, amount),
+            [this, underVoice] (std::int64_t time, float value)
+            {
+                if (auto* place = told.find (time))
+                {
+                    float& held = underVoice ? place->highOnly : place->everything;
+                    held = juce::jmax (held, value);
+                }
+            });
 }

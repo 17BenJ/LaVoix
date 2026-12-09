@@ -127,6 +127,15 @@ void VoiceAnalyzer::reset() noexcept
     crossings = crossingTime = 0.0f;
     sibilance = 0.0f;
     sibilantHz = defaultSibilantHz;
+    sibilantLearnt = false;
+}
+
+void VoiceAnalyzer::suggestSibilantFrequencyHz (float frequencyHz) noexcept
+{
+    if (sibilantLearnt || ! (frequencyHz > 0.0f) || ! std::isfinite (frequencyHz))
+        return;
+
+    sibilantHz = juce::jlimit (minSibilantHz, maxSibilantHz, frequencyHz);
 }
 
 void VoiceAnalyzer::push (float sample) noexcept
@@ -307,7 +316,10 @@ void VoiceAnalyzer::followSibilance (float sample) noexcept
         crossingTime = crossingTime * crossingDecay + 1.0f;
 
         if (crossingTime >= (float) (crossingMinimumSeconds * sampleRate))
+        {
             sibilantHz = juce::jlimit (minSibilantHz, maxSibilantHz,
                                        0.5f * (float) sampleRate * crossings / crossingTime);
+            sibilantLearnt = true;
+        }
     }
 }
