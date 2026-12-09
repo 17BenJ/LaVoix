@@ -6,7 +6,7 @@
 
 namespace
 {
-const char* const stageNotice = " · étape 4 sur 7";
+const char* const stageNotice = " · étape 5 sur 7";
 constexpr int sidePadding = 20;
 constexpr int nameGap = 4; // between the name and the notice
 constexpr int noticeHeight = 22;
@@ -14,7 +14,7 @@ constexpr int noticePadding = 20;
 constexpr int buildLabelGap = 10;
 constexpr int modeSwitchGap = 16; // between the mode switch and the preset menu
 
-/** "0.4" out of "0.4.0": the notice names the stage, the build code names the build. */
+/** "0.5" out of "0.5.0": the notice names the stage, the build code names the build. */
 juce::String shortVersion()
 {
     const auto parts = juce::StringArray::fromTokens (buildInfo::version(), ".", "");

@@ -4,9 +4,13 @@ Un plugin tout-en-un pour travailler les voix dans Ableton Live : nettoyage de l
 
 ![Aperçu de la fenêtre](https://github.com/17BenJ/LaVoix/releases/download/dernier-build/apercu.png)
 
+![La fenêtre en mode Scan](https://github.com/17BenJ/LaVoix/releases/download/dernier-build/apercu-scan.png)
+
 ## Où on en est
 
-**Étape 4 sur 7 — les voix en plus.** Trois effets créatifs fonctionnent maintenant : **Harmonies** (trois voix qui chantent avec toi, dans la gamme), **Doubleur** (deux copies de ta voix, à gauche et à droite) et **Formant** (le timbre de la voix, plus grave ou plus aigu, sans changer la note). Le bandeau du haut reçoit un menu de **presets**. Les sept autres effets sont dans la fenêtre, marqués « bientôt » : ils **n'agissent pas encore**.
+**Étape 5 sur 7, première partie — le mode Scan écoute.** Le bandeau du haut reçoit un bouton **Live | Scan**. En mode Scan, le plugin écoute la prise une fois, en entier, et retient où se trouvent les respirations, les bruits de bouche et les pops ; une bande « LA PRISE » les montre, et un témoin dit si le plugin reconnaît la prise quand tu la relis. **Dans cette version, le mode Scan ne change pas encore le son** : c'est un essai, pour vérifier chez toi, dans Ableton, que le plugin retrouve bien ta prise. Ce qu'il faut regarder est décrit plus bas, sous [Le mode Scan (premier essai)](#le-mode-scan-premier-essai).
+
+Le reste est comme à l'étape 4 : le nettoyage, l'autotune et trois effets créatifs fonctionnent (**Harmonies**, **Doubleur**, **Formant**), avec un premier menu de **presets**. Les sept autres effets sont dans la fenêtre, marqués « bientôt » : ils **n'agissent pas encore**.
 
 | Étape | Contenu | État |
 |---|---|---|
@@ -14,7 +18,7 @@ Un plugin tout-en-un pour travailler les voix dans Ableton Live : nettoyage de l
 | 2 | De-esser et autotune (détection de la gamme, Écoute / Verrou) | faite |
 | 3 | Nettoyage : anti-pop, respirations, bruits de bouche | faite |
 | 4 | Harmonies, Doubleur, Formant, premiers presets | faite |
-| 5 | Deux modes : Live (comme aujourd'hui) et Scan (le plugin écoute toute la prise avant de la corriger) | à venir |
+| 5 | Deux modes : Live (comme aujourd'hui) et Scan (le plugin écoute toute la prise avant de la corriger) | **en cours** — première partie livrée : le mode Scan écoute et montre, sans encore changer le son |
 | 6 | Saturation, Lo-fi, Modulation, Stutter, Reverse, Delay, Reverb, tous les presets | à venir |
 | 7 | Réglage fin à l'oreille, d'après tes retours | à venir |
 
@@ -128,6 +132,55 @@ Glisse LaVoix sur la piste de voix et lance la lecture.
 - Avec une gamme personnalisée de très peu de notes, l'autotune peut déplacer ta voix de plus de deux demi-tons. Une harmonie réglée loin (à l'octave, à la sixte) se rapproche alors d'une octave : elle chante la même note, plus près de ta voix, plutôt qu'une note à côté.
 
 LaVoix retarde le son de 0,2 seconde : le temps d'écouter la voix avant d'agir dessus. Ableton compense ce retard tout seul : à la lecture et à l'export, la voix reste calée sur le reste du morceau, et une automation tombe au bon endroit. Une seule chose à savoir : quand tu tournes un bouton pendant la lecture, tu entends le changement 0,2 seconde plus tard.
+
+## Le mode Scan (premier essai)
+
+Le bouton **Live | Scan**, dans le bandeau du haut, choisit la façon de travailler.
+
+- **Live** : comme jusqu'ici. Le plugin écoute et corrige au fil de la lecture.
+- **Scan** : le plugin écoute d'abord la prise en entier, une fois, et retient où se trouvent les respirations, les bruits de bouche et les pops. À terme il s'en servira pour nettoyer plus juste, et tu pourras décider bruit par bruit. **Dans cette version, il ne fait encore qu'écouter et montrer : le son est exactement le même dans les deux modes.** C'est voulu : avant de toucher au son, il faut être sûr que le plugin retrouve bien ta prise dans Ableton — et ça, seul un essai chez toi peut le dire.
+
+*Pas à pas.*
+
+1. Passe en **Scan**. La fenêtre s'agrandit : une bande « LA PRISE » apparaît sous le bandeau.
+2. Clique sur **Scanner**. Le témoin, juste à côté, dit « en attente de la lecture… ».
+3. Dans Ableton, en **vue Arrangement**, place-toi un peu avant le début de la prise et lance la lecture. Le témoin passe à « scan en cours » et une zone rouge avance dans la bande.
+4. Arrête la lecture après la fin de la prise. Le scan se termine tout seul : la prise apparaît dans la bande, avec ses marques.
+
+Tu peux scanner en plusieurs fois (un couplet, puis un refrain) : chaque passage s'ajoute aux autres. Re-scanner un endroit remplace ce qui y était connu. **Effacer** (deux clics : le bouton demande confirmation) oublie tout. Le scan est enregistré avec le projet.
+
+*Ce que montre la bande.*
+
+- La **zone encadrée** : ce qui a été scanné, à sa place dans le morceau. Le trait blanc est la tête de lecture.
+- Les **marques** : une plage pour une respiration, un trait surmonté d'un rond pour un bruit de bouche, un trait surmonté d'un carré pour un pop. Une marque est **pleine** quand son module, à ses réglages du moment, s'occupe de ce bruit ; **estompée** quand il le laisse passer (module éteint, Sensibilité ou Quantité trop basse). Tourne un réglage du Nettoyage : les marques suivent. Laisse la souris sur une marque : une bulle dit ce que c'est.
+- **− et +** : voir plus large, ou de plus près. Quand toute la prise tient dans la bande, elle reste en place et c'est la tête de lecture qui avance ; sinon la prise défile sous la tête de lecture. À l'arrêt, fais glisser la bande à la souris (ou à la molette) pour te promener dans la prise.
+- Le **témoin** dit où en est le plugin pendant la lecture :
+  - « reconnue » : ce qu'il entend est bien la prise scannée, au même endroit ;
+  - « hors scan » : la lecture est à un endroit qui n'a pas été scanné ;
+  - « prise modifiée » : le son n'est plus celui du scan. L'endroit est entouré en orange dans la bande : re-scanne ce passage ;
+  - « prise décalée de N ms » : il retrouve la prise, mais un peu plus tôt ou plus tard que là où elle a été scannée (un clip qui a bougé) : re-scanne.
+- Sous la bande, après un export : « **Dernier export : prise reconnue à 100 %** » — ou moins, avec le détail.
+
+*Ce que cette version ne fait pas encore.*
+
+- **Le son ne change pas.** En mode Scan, les quatre nettoyages travaillent exactement comme en Live.
+- **Un clic sur une marque ne fait rien.** Choisir bruit par bruit viendra avec la suite de l'étape 5.
+
+*Limites.*
+
+- Le plugin reconnaît la prise à sa place dans le morceau : il lui faut la **vue Arrangement**. En vue Session (clips lancés à la volée), il ne la retrouvera pas.
+- Si tu **déplaces, étires ou modifies** le clip après le scan, ou si tu changes la **fréquence d'échantillonnage** du projet, le scan ne correspond plus : re-scanne.
+- Seule une lecture normale est scannée : un export ou un gel de piste ne scanne jamais.
+- **30 minutes** de prise au plus. Au-delà, le témoin dit « scan plein (30 min) ».
+- Un scan fait avec cette version devra peut-être être refait avec la suivante.
+
+*Ce que j'aimerais que tu regardes, et que tu me dises.*
+
+1. Le scan se fait-il ? (témoin « scan en cours », puis la prise dans la bande.)
+2. Le témoin dit-il « reconnue » : en lecture normale ? en boucle ? après avoir relancé la lecture ailleurs dans la prise ?
+3. Après un export — et après un gel de piste — que dit la ligne « Dernier export » ?
+4. La bande est-elle lisible ? Les marques tombent-elles sur les bons bruits ?
+5. Le témoin dit-il parfois « prise décalée de N ms » ? De combien ?
 
 ## Télécharger
 

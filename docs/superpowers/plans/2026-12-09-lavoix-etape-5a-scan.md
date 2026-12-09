@@ -93,6 +93,18 @@ Ces 100 ms tiennent dans l'attente du son (155 ms) : en 5b, la même règle déc
 
 Toutes les constantes ci-dessus sont des points de départ : les tests font foi. Une constante ajustée pendant la construction est notée dans cette section.
 
+**Ajusté en route (les tests et les mesures ayant décidé).** Ce qui suit corrige les paragraphes ci-dessus là où ils diffèrent.
+
+- *Empreinte* : les canaux sont **moyennés**, pas sommés — une piste mono donne les mêmes cellules dans une instance mono ou stéréo.
+- *Format enregistré* : Base64 d'un en-tête (« LVSC », numéro de format, taille dépliée, taille compressée, somme de contrôle FNV-1a) suivi des octets compressés (zlib, niveau 9, chaque suite d'octets codée en différences) — un texte tronqué ou abîmé est refusé sans rien lire d'autre.
+- *Digestion* : `flush()` après 250 ms **ou trois blocs de l'hôte**, le plus long des deux (un hôte à très gros blocs ne doit pas voir chaque bloc devenir un passage).
+- *Scanner* : l'arrêt de l'hôte désarme seulement si quelque chose a été capté depuis l'appui ; un hôte qui dit « lecture » sans avancer n'est pas situé (« position inconnue »).
+- *Témoin* : « analyse en cours » ne s'affiche que tant que l'hôte appelle encore ; le dernier verdict est gardé à travers un arrêt.
+- *Bilan d'export* : « reconnue » est arrondie vers le bas (100 % seulement si tout l'est), une part non nulle n'est jamais affichée 0, les trois parts font 100 ; « modifiée » et « hors scan » ne s'écrivent que non nulles, le décalage sans son sens.
+- *Coût* (contrainte des 15 %) : mesuré bloc par bloc, les trois variantes (Live, scan en cours, prise reconnue) à tour de rôle — les mesures par passage entier bougeaient de ±15 % sur la machine de fabrication ; ainsi le rapport est stable, autour de 1,01.
+- *Bande* : quand toute la prise tient dans le couloir, la vue ne bouge pas et la tête de lecture se déplace ; sinon la vue suit, tête au milieu. À l'arrêt, la vue cadre la prise si elle tient. `−` élargit tant que le couloir montre moins que la prise (et moins de 10 s) ; `−`, `+` et `Effacer` sont grisés quand ils ne peuvent rien. Traits (bruit de bouche, pop) à 0,9 / 0,3 d'opacité, plages à 0,45 / 0,15. Ajoutés : l'échelle écrite entre `−` et `+`, la légende des trois marques sous le couloir, des bulles d'aide sur les boutons, une bande rouge sur ce qui est en train d'être scanné.
+- *Essai `lavoix_render --scan`* : la phrase de démonstration et les voix d'essai sont des notes tenues ; leur niveau ne bouge qu'au début et à la fin, trop peu pour que la recherche de décalage se prononce en un passage — l'essai dit « décalage trouvé : aucun », et c'est juste. La recherche est prouvée par les tests des tâches 6 à 8, sur une prise qui a des mots.
+
 ## Fichiers
 
 | Fichier | Rôle |

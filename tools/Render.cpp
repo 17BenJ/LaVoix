@@ -3,7 +3,7 @@
 // sound is checked from a plain command line.
 //
 //   lavoix_render <entrée.wav | demo> <sortie.wav> [preset=nom ou rang] [id=valeur ...]
-//                 [--stereo] [--spectrogramme fichier.png]
+//                 [--stereo] [--spectrogramme fichier.png] [--scan]
 //
 // "demo" is a sung phrase made on the spot. Settings are given as the host
 // shows them, for instance: tuneLock=1 tuneKey=9 tuneScale=1 tuneSpeed=100
@@ -18,8 +18,14 @@
 // popOn= breathOn= mouthOn= (0 or 1), breathSens= (0 to 100), and
 // popListen= breathListen= mouthListen= (0 or 1).
 //
+// "--scan" then tries the Scan mode on the same sound: a host that says where
+// it plays has the plugin scan it once, and plays it again as an export - as
+// it is, 6 dB louder, and 50 ms late. What the plugin found and how much of
+// the sound it recognised each time is printed.
+//
 // Exit code: 0 when all went well, 1 for a file that cannot be read or
-// written, 2 for a setting or a preset that does not exist.
+// written (or a scan that does not come), 2 for a setting or a preset that
+// does not exist.
 
 #include "PluginProcessor.h"
 #include "dsp/VoiceAnalyzer.h"
@@ -27,8 +33,10 @@
 #include "music/Scales.h"
 #include "params/ParamIDs.h"
 #include "presets/Presets.h"
+#include "support/FakeHost.h"
 #include "support/Measure.h"
 #include "support/Phrases.h"
+#include "support/ScanBench.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -250,7 +258,7 @@ int main (int argc, char* argv[])
     if (argc < 3)
     {
         std::cerr << "usage : lavoix_render <entrée.wav | demo> <sortie.wav> [preset=nom ou rang] [id=valeur ...] "
-                     "[--stereo] [--spectrogramme fichier.png]\n";
+                     "[--stereo] [--spectrogramme fichier.png] [--scan]\n";
         return 1;
     }
 
@@ -269,9 +277,10 @@ int main (int argc, char* argv[])
         return 1;
     }
 
+    testing::FakeHost host; // for the Scan mode; outlives the plugin it plays to
     LaVoixProcessor processor;
     juce::File spectrogramFile;
-    bool onStereoTrack = false;
+    bool onStereoTrack = false, scanAsked = false;
 
     // The preset first, wherever it stands: the settings given beside it change what it set.
     for (int i = 3; i < argc; ++i)
@@ -311,6 +320,12 @@ int main (int argc, char* argv[])
         if (argument == "--stereo")
         {
             onStereoTrack = true;
+            continue;
+        }
+
+        if (argument == "--scan")
+        {
+            scanAsked = true;
             continue;
         }
 
@@ -423,6 +438,61 @@ int main (int argc, char* argv[])
               << text ("écart moyen au demi-ton avant : ") << oneDecimal (meanCentsOffSemitone (input)) << " cents\n"
               << text ("écart moyen au demi-ton après : ") << oneDecimal (meanCentsOffSemitone (output)) << " cents\n"
               << "grains en retard : " << processor.getSignalPath().getLateGrainCount() << "\n";
+
+    if (scanAsked)
+    {
+        // The Scan mode as a host makes the plugin live it: the sound starts
+        // where the song does; it is scanned once, then played again.
+        juce::AudioBuffer<float> song (1, length);
+        song.copyFrom (0, 0, input.samples, 0, 0, length);
+
+        processor.prepareToPlay (input.sampleRate, blockSize);
+        auto& engine = processor.getScanEngine();
+
+        if (! testing::scanWithPlugin (processor, host, song, { 0, length }) || engine.getScan()->isEmpty())
+        {
+            std::cerr << text ("le scan n'a pas abouti\n");
+            return 1;
+        }
+
+        const auto scanned = engine.getScan();
+        int breaths = 0, clicks = 0, pops = 0;
+
+        for (const auto& mark : scanned->getMarks())
+        {
+            breaths += mark.kind == scan::Kind::breath ? 1 : 0;
+            clicks += mark.kind == scan::Kind::click ? 1 : 0;
+            pops += mark.kind == scan::Kind::pop ? 1 : 0;
+        }
+
+        const double scannedSeconds = scanned->getScannedSeconds();
+        const double kilobytes = (double) scanned->toText().getNumBytesAsUTF8() / 1000.0;
+
+        std::cout << "scan : " << (int) scanned->getPassages().size() << " passage(s), " << oneDecimal (scannedSeconds) << " s, "
+                  << breaths << " respiration(s), " << clicks << " bruit(s) de bouche, " << pops << " pop(s), "
+                  << oneDecimal (kilobytes) << " ko (" << oneDecimal (kilobytes * 60.0 / juce::jmax (1.0e-6, scannedSeconds))
+                  << " ko/min)\n";
+
+        // Played as an export, which counts what it recognises.
+        const auto exported = [&] (const juce::AudioBuffer<float>& played)
+        {
+            processor.setNonRealtime (true);
+            testing::play (processor, host, played, { 0, played.getNumSamples() });
+            processor.setNonRealtime (false);
+            testing::idle (processor, host, 0.1);
+            return engine.getExportSummary();
+        };
+
+        std::cout << text ("relecture : prise reconnue à ") << exported (song).recognised << " %\n";
+
+        juce::AudioBuffer<float> louder (song);
+        louder.applyGain (2.0f);
+        std::cout << text ("6 dB plus fort : reconnue à ") << exported (louder).recognised << " %\n";
+
+        const auto late = exported (testing::moved (song, (int) std::lround (0.05 * input.sampleRate)));
+        std::cout << text ("décalée de 50 ms : reconnue à ") << late.recognised << text (" %, décalage trouvé : ")
+                  << (late.shiftKnown ? juce::String (late.shiftMs) + " ms" : juce::String ("aucun")) << "\n";
+    }
 
     return 0;
 }
