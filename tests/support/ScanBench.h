@@ -3,12 +3,14 @@
 #include "dsp/SignalPath.h"
 #include "scan/Capture.h"
 #include "scan/Fingerprint.h"
+#include "scan/Recognizer.h"
 #include "scan/Scan.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 /** Benches for the Scan mode: a song played to the capture as a host would
@@ -220,5 +222,102 @@ inline const scan::Mark* markNear (const scan::Scan& scanned, scan::Kind kind, d
     }
 
     return closest;
+}
+
+//==============================================================================
+/** A scan that holds nothing but the cells of `song[from, to[`, heard at
+    those positions: one passage, or none if not one cell is whole. */
+inline scan::Scan fingerprintOnly (const juce::AudioBuffer<float>& song, std::int64_t from, std::int64_t to,
+                                   double sampleRate = 48000.0)
+{
+    scan::Fingerprinter fingerprinter;
+    fingerprinter.prepare (sampleRate);
+
+    std::vector<float> heard ((size_t) juce::jmax (std::int64_t (0), to - from), 0.0f);
+
+    for (std::int64_t i = from; i < to; ++i)
+        if (i >= 0 && i < song.getNumSamples())
+            heard[(size_t) (i - from)] = song.getSample (0, (int) i);
+
+    scan::Passage passage;
+    passage.stepSamples = (std::int32_t) std::lround (0.002 * sampleRate);
+    passage.popInterval = (std::int32_t) std::lround (0.001 * sampleRate);
+    const float* channel[1] = { heard.data() };
+
+    fingerprinter.push (channel, 1, (int) heard.size(), from, [&] (std::int64_t subCell)
+    {
+        if (subCell % scan::subCellsPerCell != scan::subCellsPerCell - 1 || ! fingerprinter.hasCellEndingAt (subCell))
+            return;
+
+        if (passage.cells.empty())
+            passage.firstCell = subCell / scan::subCellsPerCell;
+
+        passage.cells.push_back (fingerprinter.cellEndingAt (subCell));
+    });
+
+    return passage.cells.empty() ? scan::Scan() : scan::Scan (sampleRate, { passage });
+}
+
+/** What a Recognizer said of a song. */
+struct Heard
+{
+    int recognised = 0, changed = 0, outside = 0;
+    std::vector<std::pair<std::int64_t, scan::Verdict>> cells; // in the order the verdicts fell
+    bool shiftKnown = false;
+    int shiftSamples = 0;
+
+    /** Of the cells that were scanned, how many were recognised: 0 to 1. */
+    double share() const { return recognised + changed > 0 ? (double) recognised / (double) (recognised + changed) : 0.0; }
+};
+
+/** Plays stretches of a song to a Recognizer, each at its own positions;
+    between two, a jump: a new reading. */
+inline Heard recognise (const scan::Scan& scanned, const juce::AudioBuffer<float>& song, const std::vector<Play>& plays,
+                        double sampleRate = 48000.0, const std::vector<int>& blocks = { 512 })
+{
+    scan::Fingerprinter fingerprinter;
+    fingerprinter.prepare (sampleRate);
+    scan::Recognizer recognizer;
+    recognizer.prepare (sampleRate);
+
+    Heard heard;
+    std::vector<float> block;
+    size_t turn = 0;
+
+    for (const auto& play : plays)
+    {
+        recognizer.reset();
+
+        for (std::int64_t position = play.from; position < play.to;)
+        {
+            const int length = (int) juce::jmin ((std::int64_t) blocks[turn++ % blocks.size()], play.to - position);
+            block.assign ((size_t) length, 0.0f);
+
+            for (int i = 0; i < length; ++i)
+                if (position + i >= 0 && position + i < song.getNumSamples())
+                    block[(size_t) i] = song.getSample (0, (int) (position + i));
+
+            const float* channel[1] = { block.data() };
+
+            fingerprinter.push (channel, 1, length, position, [&] (std::int64_t subCell)
+            {
+                const auto judged = recognizer.push (fingerprinter, subCell, scanned);
+
+                if (judged.verdict == scan::Verdict::none)
+                    return;
+
+                heard.recognised += judged.verdict == scan::Verdict::recognised ? 1 : 0;
+                heard.changed += judged.verdict == scan::Verdict::changed ? 1 : 0;
+                heard.outside += judged.verdict == scan::Verdict::outside ? 1 : 0;
+                heard.cells.emplace_back (judged.cell, judged.verdict);
+            });
+
+            position += length;
+        }
+    }
+
+    heard.shiftKnown = recognizer.isShiftKnown();
+    heard.shiftSamples = recognizer.getShiftSamples();
+    return heard;
 }
 } // namespace testing
