@@ -44,8 +44,11 @@ public:
 
     /** The pitch ratio of each extra voice for one cycle. `aimedNote`: the
         note the autotune aims at, or the sung note when it aims at none;
-        `leadRatio`: the ratio the voice itself gets for that cycle. */
-    void ratiosFor (float aimedNote, scales::Mask scale, float leadRatio, float* ratios) const noexcept;
+        `leadRatio`: the ratio the voice itself gets for that cycle.
+
+        A harmony the correction pushes further than the engine sings comes
+        an octave nearer: the same note, never the one beside it. */
+    void ratiosFor (float aimedNote, scales::Mask scale, float leadRatio, float* ratios) noexcept;
 
 private:
     static constexpr double fadeSeconds = 0.02;
@@ -70,6 +73,8 @@ private:
     bool snap = true;    // the next advance jumps to the settings
     bool handed = false; // the shifter has what the glides say
     bool sounding = false;
+
+    std::array<int, numHarmonies> octaveNearer {}; // +1: sung an octave up to stay within reach; -1: an octave down
 
     Glide harmonyMix, doublerMix; // the two switches
     std::array<Glide, numHarmonies> harmonyLevel;

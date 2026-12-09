@@ -381,6 +381,61 @@ TEST_CASE ("Harmonies : la gamme change en pleine note", "[effets]")
     CHECK (turning.processor.getSignalPath().getLateGrainCount() == 0);
 }
 
+TEST_CASE ("Harmonies : l'octave reste sur la note quand l'autotune déplace beaucoup la voix", "[effets]")
+{
+    // A scale of one note: a voice on Do is pulled three semitones down to La,
+    // or four up to Mi, and the octave asked for is further than the engine
+    // sings. The harmony comes an octave nearer; it does not sing a note beside.
+    const auto in = withTail (heldNote (60.0, 1.5));
+
+    struct Case
+    {
+        const char* name;
+        int scaleNote;
+        double scaleHz; // where the autotune takes the voice
+        scales::Interval interval;
+        double pinned;  // the ratio the engine stops at, where the wrong note was
+    };
+
+    for (const auto& c : { Case { "La seul, octave en dessous", 9, laHz, scales::Interval::octaveDown, 0.45 },
+                           Case { "Mi seul, octave au-dessus", 4, miHz, scales::Interval::octaveUp, 2.25 } })
+    {
+        const Setup voice = [&c] (Plugin& plugin)
+        {
+            plugin.set (ParamIDs::tuneKey, 0.0f);
+            plugin.set (ParamIDs::tuneScale, (float) (int) scales::Type::custom);
+            plugin.processor.setCustomNotes (1 << c.scaleNote);
+            plugin.set (ParamIDs::tuneSpeed, 100.0f);
+            plugin.set (ParamIDs::tuneHuman, 0.0f);
+        };
+
+        const auto without = played (in, voice);
+        const auto with = played (in, [&] (Plugin& plugin)
+        {
+            voice (plugin);
+            plugin.set (ParamIDs::harmOn, 1.0f);
+            plugin.set (ParamIDs::harm1Int, (float) (int) c.interval);
+            plugin.set (ParamIDs::harm1Lvl, 100.0f);
+            plugin.set (ParamIDs::harm2Lvl, 0.0f);
+            plugin.set (ParamIDs::harm3Lvl, 0.0f);
+        });
+        const auto extra = minus (with, without);
+
+        const double tuned = measureFrequency (heard (without, 0.5), at (0.8), sampleRate, c.scaleHz);
+        const double wrongHz = c.pinned * doHz;
+        INFO (c.name << " : la voix sort à " << tuned << " Hz ; voix en plus : " << partialIn (extra, tuned) << " dB sur la note, "
+                     << partialIn (extra, wrongHz) << " dB à " << wrongHz << " Hz");
+
+        // The voice itself has moved by three or four semitones, onto the only note of the scale...
+        CHECK (std::abs (centsBetween (tuned, c.scaleHz)) <= 10.0);
+        CHECK (partialIn (without, tuned) >= partialIn (without, doHz) + 30.0);
+        // ...the added voice sings, on that very note...
+        CHECK (partialIn (extra, tuned) >= partialIn (without, tuned) - 12.0);
+        // ...and nothing is left where the engine used to stop.
+        CHECK (partialIn (extra, wrongHz) <= partialIn (extra, tuned) - 30.0);
+    }
+}
+
 TEST_CASE ("Doubleur : une copie plus basse à gauche, une plus haute à droite", "[effets]")
 {
     const auto in = withTail (la());
@@ -800,7 +855,9 @@ TEST_CASE ("les trois effets ensemble coûtent moins que le reste du plugin", "[
 {
     const auto in = excerpt (tuneInAMinor(), 5.0);
 
-    const auto timeOf = [&in] (bool effects)
+    enum class Effects { off, usual, dearest };
+
+    const auto timeOf = [&in] (Effects effects)
     {
         Plugin plugin (1, 2);
 
@@ -810,10 +867,22 @@ TEST_CASE ("les trois effets ensemble coûtent moins que le reste du plugin", "[
 
         plugin.set (ParamIDs::deessOn, 1.0f);
 
-        if (effects)
+        if (effects != Effects::off)
         {
             plugin.allThreeOn();
-            plugin.set (ParamIDs::harm3Lvl, 100.0f);
+
+            for (const char* level : { ParamIDs::harm1Lvl, ParamIDs::harm2Lvl, ParamIDs::harm3Lvl })
+                plugin.set (level, 100.0f);
+        }
+
+        if (effects == Effects::dearest)
+        {
+            // The timbre an octave darker: every grain twice as long. The
+            // three harmonies an octave up: twice as many grains each.
+            plugin.set (ParamIDs::fmtShift, -12.0f);
+
+            for (const char* interval : { ParamIDs::harm1Int, ParamIDs::harm2Int, ParamIDs::harm3Int })
+                plugin.set (interval, (float) (int) scales::Interval::octaveUp);
         }
 
         const double start = juce::Time::getMillisecondCounterHiRes();
@@ -822,19 +891,22 @@ TEST_CASE ("les trois effets ensemble coûtent moins que le reste du plugin", "[
     };
 
     // Best of five, turn and turn about: the machine has other things to do.
-    double without = 1.0e9, with = 1.0e9;
+    double without = 1.0e9, usual = 1.0e9, dearest = 1.0e9;
 
     for (int attempt = 0; attempt < 5; ++attempt)
     {
-        without = juce::jmin (without, timeOf (false));
-        with = juce::jmin (with, timeOf (true));
+        without = juce::jmin (without, timeOf (Effects::off));
+        usual = juce::jmin (usual, timeOf (Effects::usual));
+        dearest = juce::jmin (dearest, timeOf (Effects::dearest));
     }
 
-    WARN ("coût des trois effets : " << juce::String (with - without, 1) << " ms pour " << juce::String (without, 1)
-          << " ms sans eux (" << juce::String (in.getNumSamples() / sampleRate, 1) << " s de son, cinq voix en plus et le formant)");
+    WARN ("coût des trois effets : " << juce::String (usual - without, 1) << " ms, et " << juce::String (dearest - without, 1)
+          << " ms au plus cher (Formant à -12, harmonies à l'octave du dessus), pour " << juce::String (without, 1)
+          << " ms sans eux (" << juce::String (in.getNumSamples() / sampleRate, 1) << " s de son)");
 
    #if defined (NDEBUG)
-    CHECK (with < 2.0 * without);
+    CHECK (usual < 2.0 * without);
+    CHECK (dearest < 2.0 * without);
    #endif
 }
 

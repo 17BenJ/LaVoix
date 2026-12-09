@@ -17,6 +17,10 @@ constexpr float harmonyPans[VoiceStack::numHarmonies] = { -1.0f, 1.0f, 0.0f };
 // A voice quieter than this is not sung at all.
 constexpr float silence = 1.0e-6f;
 
+// A harmony brought an octave nearer goes back once the note asked for is
+// this far inside the engine's reach: a semitone.
+constexpr float reachMargin = 1.0594631f;
+
 float clean (float value, float low, float high, float fallback) noexcept
 {
     return std::isfinite (value) ? juce::jlimit (low, high, value) : fallback;
@@ -78,6 +82,7 @@ void VoiceStack::reset() noexcept
 {
     snap = true;
     handed = false;
+    octaveNearer.fill (0);
 }
 
 void VoiceStack::setSettings (const Settings& newSettings) noexcept
@@ -161,7 +166,7 @@ bool VoiceStack::advance (PitchShifter& shifter) noexcept
     return sounding;
 }
 
-void VoiceStack::ratiosFor (float aimedNote, scales::Mask scale, float leadRatio, float* ratios) const noexcept
+void VoiceStack::ratiosFor (float aimedNote, scales::Mask scale, float leadRatio, float* ratios) noexcept
 {
     // The harmonies: the note aimed at, moved by their interval inside the scale.
     const bool known = std::isfinite (aimedNote) && aimedNote >= 0.0f && aimedNote <= 127.0f;
@@ -169,15 +174,33 @@ void VoiceStack::ratiosFor (float aimedNote, scales::Mask scale, float leadRatio
 
     for (int i = 0; i < numHarmonies; ++i)
     {
+        int& nearer = octaveNearer[(size_t) i];
+
         if (! known)
         {
+            nearer = 0;
             ratios[i] = leadRatio;
             continue;
         }
 
         const auto interval = (scales::Interval) settings.harmonyInterval[(size_t) i];
         const int harmony = scales::harmonyNote (note, interval, scale);
-        ratios[i] = leadRatio * std::exp2 ((float) (harmony - note) / 12.0f);
+        const float asked = leadRatio * std::exp2 ((float) (harmony - note) / 12.0f);
+
+        // An octave on top of a large correction is further than the engine
+        // sings, and the engine would stop short, on a note of no scale. The
+        // voice comes an octave nearer instead, and goes back only once the
+        // note asked for is well within reach: a vibrato at the edge must not
+        // make it jump.
+        if (asked < PitchShifter::minExtraRatio)
+            nearer = 1;
+        else if (asked > PitchShifter::maxExtraRatio)
+            nearer = -1;
+        else if ((nearer > 0 && asked >= PitchShifter::minExtraRatio * reachMargin)
+                 || (nearer < 0 && asked <= PitchShifter::maxExtraRatio / reachMargin))
+            nearer = 0;
+
+        ratios[i] = nearer > 0 ? asked * 2.0f : (nearer < 0 ? asked * 0.5f : asked);
     }
 
     // The doubler: one copy flat, one sharp, by as much.

@@ -300,6 +300,10 @@ Limites connues de cette étape.
   la stéréo.
 - Allumer ou éteindre le Formant prend quelques centièmes de seconde, le temps
   d'un fondu : pas de clic, mais pas d'effet instantané non plus.
+- Avec une gamme personnalisée de très peu de notes, l'autotune peut déplacer
+  ta voix de plus de deux demi-tons. Une harmonie réglée loin (à l'octave, à
+  la sixte) se rapproche alors d'une octave : elle chante la même note, plus
+  près de ta voix, plutôt qu'une note à côté.
 
 LaVoix retarde le son de 0,2 seconde : le temps d'écouter la voix avant
 d'agir dessus. Ableton compense ce retard tout seul : à la lecture et à

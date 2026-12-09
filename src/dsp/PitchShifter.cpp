@@ -3,14 +3,27 @@
 #include "Timing.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_dsp/juce_dsp.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 #include <limits>
 
 namespace
 {
+// A few samples worked on at once, on processors that can.
+using Pack = juce::dsp::SIMDRegister<float>;
+constexpr int packSize = (int) Pack::SIMDNumElements;
+
+inline Pack packFrom (const float* samples) noexcept
+{
+    alignas (Pack::SIMDRegisterSize) float aligned[Pack::SIMDNumElements];
+    std::memcpy (aligned, samples, sizeof (aligned));
+    return Pack::fromRawArray (aligned);
+}
+
 constexpr double unvoicedSeconds = 0.004;   // between two marks where there is no note
 constexpr double searchRange = 0.12;        // around the cycle length the analysis announced
 constexpr double voicedCorrelation = 0.5;   // two cycles less alike than this are not a note
@@ -93,9 +106,11 @@ void PitchShifter::prepare (double sampleRate, int numChannels, int inputDelaySa
     correlation.assign ((size_t) (0.5 * maxSpacing) + 64, 0.0);
 
     // Kaiser-windowed sinc: row p reads the sound p / kernelPhases of a
-    // sample after the sample at tap kernelTaps / 2 - 1. Row 0 is an exact copy.
-    kernel.assign ((size_t) (kernelPhases * kernelTaps), 0.0f);
+    // sample after the sample at tap kernelTaps / 2 - 1. Row 0 is an exact
+    // copy; so is the row after the last, of the next sample.
+    kernel.assign ((size_t) ((kernelPhases + 1) * kernelTaps), 0.0f);
     const int half = kernelTaps / 2;
+    kernel[(size_t) (kernelPhases * kernelTaps + half)] = 1.0f;
 
     for (int phase = 0; phase < kernelPhases; ++phase)
     {
@@ -604,62 +619,99 @@ void PitchShifter::placeStretchedGrain (double spot, std::int64_t later, double 
     }
 
     const double gain = std::sqrt (stretch);
-    constexpr double quarterTurn = juce::MathConstants<double>::halfPi;
     constexpr int centreTap = kernelTaps / 2 - 1;
+    static_assert (kernelTaps % packSize == 0, "the taps are worked on a pack at a time");
 
-    for (std::int64_t index = first; index <= last; ++index)
+    // The grain has two sides, each with its own fade. This is the inner loop
+    // of every voice whose timbre is moved, and of a grain up to twice as
+    // long as it was cut: no cosine and no long chain of sums per sample.
+    const auto middle = (std::int64_t) std::ceil (spot); // the first sample of the right side
+
+    const auto lay = [&] (std::int64_t from, std::int64_t to, double side)
     {
-        const double x = ((double) index - spot) * stretch;
-        const double fade = std::cos (quarterTurn * (x < 0.0 ? x / left : x / right));
-        const auto weight = (float) (gain * fade * fade);
+        if (from > to)
+            return;
 
-        // Every sample is read at its own place between two samples of the
-        // sound: with the two nearest rows of the kernel, mixed.
-        const double place = position + x;
-        const double whole = std::floor (place);
-        const double fraction = (place - whole) * kernelPhases;
-        const int phase = juce::jlimit (0, kernelPhases - 1, (int) fraction);
-        const auto mix = (float) juce::jlimit (0.0, 1.0, fraction - phase);
-        const float* row = kernel.data() + (size_t) (phase * kernelTaps);
-        float taps[kernelTaps];
+        // The fade is the square of a cosine, which is half of one plus the
+        // cosine of twice the angle; and a cosine whose angle grows by as
+        // much at every sample is a point going round a circle.
+        const double turn = juce::MathConstants<double>::pi * stretch / side;
+        const double startAngle = ((double) from - spot) * turn;
+        const double stepCos = std::cos (turn), stepSin = std::sin (turn);
+        double c = std::cos (startAngle), sn = std::sin (startAngle);
 
-        if (phase + 1 < kernelPhases)
+        for (std::int64_t index = from; index <= to; ++index)
         {
+            const auto weight = (float) (gain * 0.5 * (1.0 + c));
+            const double turned = c * stepCos - sn * stepSin;
+            sn = sn * stepCos + c * stepSin;
+            c = turned;
+
+            // Every sample is read at its own place between two samples of
+            // the sound: with the two nearest rows of the kernel, mixed.
+            const double place = position + ((double) index - spot) * stretch;
+            auto whole = (std::int64_t) place;
+
+            if ((double) whole > place)
+                --whole;
+
+            const double fraction = (place - (double) whole) * kernelPhases;
+            const int phase = juce::jlimit (0, kernelPhases - 1, (int) fraction);
+            const auto mix = (float) juce::jlimit (0.0, 1.0, fraction - phase);
+            const float* row = kernel.data() + (size_t) (phase * kernelTaps);
             const float* nextRow = row + kernelTaps;
+            const Pack mixed = Pack::expand (mix);
+            Pack taps[kernelTaps / packSize];
 
-            for (int j = 0; j < kernelTaps; ++j)
-                taps[j] = row[j] + mix * (nextRow[j] - row[j]);
-        }
-        else
-        {
-            // The row after the last is the exact copy of the next sample.
-            for (int j = 0; j < kernelTaps; ++j)
-                taps[j] = (1.0f - mix) * row[j];
-
-            taps[centreTap + 1] += mix;
-        }
-
-        const auto target = (size_t) ((index + later) & ringMask);
-        const auto source = (std::int64_t) whole - centreTap;
-        const float* read = nullptr;
-        float value = 0.0f;
-
-        for (int r = 0; r < numRoutes; ++r)
-        {
-            const Route& route = routes[r];
-
-            if (route.from != read)
+            for (int j = 0; j < kernelTaps / packSize; ++j)
             {
-                read = route.from;
-                value = 0.0f;
-
-                for (int j = 0; j < kernelTaps; ++j)
-                    value += taps[j] * read[(size_t) ((source + j) & ringMask)];
+                const Pack here = packFrom (row + j * packSize);
+                taps[j] = here + (packFrom (nextRow + j * packSize) - here) * mixed;
             }
 
-            route.to[target] += (weight * route.gain) * value;
+            const auto target = (size_t) ((index + later) & ringMask);
+            const std::int64_t source = whole - centreTap;
+            const auto sourceStart = (size_t) (source & ringMask);
+            const bool inOnePiece = sourceStart + (size_t) kernelTaps <= (size_t) ringMask + 1;
+            const float* read = nullptr;
+            float value = 0.0f;
+
+            for (int r = 0; r < numRoutes; ++r)
+            {
+                const Route& route = routes[r];
+
+                // Two routes from the same sound read it once.
+                if (route.from != read)
+                {
+                    read = route.from;
+                    const float* sound = read + sourceStart;
+                    float aroundTheEnd[kernelTaps];
+
+                    if (! inOnePiece)
+                    {
+                        for (int j = 0; j < kernelTaps; ++j)
+                            aroundTheEnd[j] = read[(size_t) ((source + j) & ringMask)];
+
+                        sound = aroundTheEnd;
+                    }
+
+                    // The same sums whether the sound is in one piece or not:
+                    // the result must not depend on where in the ring it lies.
+                    Pack sum = Pack::expand (0.0f);
+
+                    for (int j = 0; j < kernelTaps / packSize; ++j)
+                        sum += taps[j] * packFrom (sound + j * packSize);
+
+                    value = sum.sum();
+                }
+
+                route.to[target] += (weight * route.gain) * value;
+            }
         }
-    }
+    };
+
+    lay (first, juce::jmin (last, middle - 1), left);
+    lay (juce::jmax (first, middle), last, right);
 }
 
 /** Lays down the next grain of one voice: the voice itself (`extraIndex`

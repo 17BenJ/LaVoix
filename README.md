@@ -125,6 +125,7 @@ Glisse LaVoix sur la piste de voix et lance la lecture.
 - Sur les notes très aiguës, un Formant poussé à fond vers le bas peut faire perdre beaucoup de volume.
 - En mono, les copies du doubleur se superposent à la voix : le son s'épaissit mais se colore aussi (un léger effet de chorus). Le doubleur est fait pour la stéréo.
 - Allumer ou éteindre le Formant prend quelques centièmes de seconde, le temps d'un fondu : pas de clic, mais pas d'effet instantané non plus.
+- Avec une gamme personnalisée de très peu de notes, l'autotune peut déplacer ta voix de plus de deux demi-tons. Une harmonie réglée loin (à l'octave, à la sixte) se rapproche alors d'une octave : elle chante la même note, plus près de ta voix, plutôt qu'une note à côté.
 
 LaVoix retarde le son de 0,2 seconde : le temps d'écouter la voix avant d'agir dessus. Ableton compense ce retard tout seul : à la lecture et à l'export, la voix reste calée sur le reste du morceau, et une automation tombe au bon endroit. Une seule chose à savoir : quand tu tournes un bouton pendant la lecture, tu entends le changement 0,2 seconde plus tard.
 

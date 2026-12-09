@@ -534,6 +534,9 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
     // Harmonies, Doubleur and Formant did nothing before version 3, whatever
     // their switches said: a project saved then must sound as it did, so
     // they open off. Their other settings are kept.
+    //
+    // The seven effects still to come need the same the day each is built:
+    // a new state version, and their switch off for anything saved before it.
     const auto savedVersion = tree.getProperty (stateVersionProperty).toString();
 
     if (! isReadableNumber (savedVersion) || savedVersion.getIntValue() < firstVersionWithVoiceEffects)

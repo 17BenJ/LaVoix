@@ -358,3 +358,89 @@ TEST_CASE ("des intervalles hors liste ne cassent rien", "[stack]")
     rig.stack.ratiosFor (57.0f, 0, 1.0f, ratios);
     CHECK (ratios[2] == Approx (semitones (-4.0)).margin (1.0e-4));
 }
+
+TEST_CASE ("une harmonie que la correction pousse hors de portée se rapproche d'une octave", "[stack]")
+{
+    Rig rig;
+    VoiceStack::Settings settings;
+    settings.harmonyOn = true;
+    settings.harmonyInterval = { (int) scales::Interval::octaveDown, (int) scales::Interval::octaveUp,
+                                 (int) scales::Interval::sixthUp };
+    rig.start (settings);
+
+    float ratios[PitchShifter::maxExtraVoices] = {};
+
+    // The voice pulled three semitones down: an octave under it is lower than
+    // the engine can sing. The same note an octave nearer, not a note beside.
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (-3.0), ratios);
+    CHECK (ratios[0] == Approx (semitones (-3.0)).margin (1.0e-4));
+    CHECK (ratios[1] == Approx (2.0 * semitones (-3.0)).margin (1.0e-4));
+
+    // Pushed four semitones up: the same for the octave above.
+    rig.stack.reset();
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (4.0), ratios);
+    CHECK (ratios[1] == Approx (semitones (4.0)).margin (1.0e-4));
+    CHECK (ratios[0] == Approx (0.5 * semitones (4.0)).margin (1.0e-4));
+
+    // Whatever the correction and the interval: within the engine's reach,
+    // and on the note asked for, whole octaves apart.
+    for (int interval = 0; interval < scales::numIntervals; ++interval)
+        for (double correction = -6.5; correction <= 6.5; correction += 0.25)
+        {
+            settings.harmonyInterval = { interval, interval, interval };
+            rig.start (settings);
+            rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (correction), ratios);
+
+            const int harmony = scales::harmonyNote (57, (scales::Interval) interval, scales::allNotes);
+            const double asked = semitones (correction) * semitones ((double) (harmony - 57));
+            const double octaves = std::log2 ((double) ratios[0] / asked);
+
+            INFO ("intervalle " << interval << ", correction de " << correction << " demi-tons : " << ratios[0]);
+            CHECK (ratios[0] >= PitchShifter::minExtraRatio);
+            CHECK (ratios[0] <= PitchShifter::maxExtraRatio);
+            CHECK (std::abs (octaves - std::round (octaves)) <= 1.0e-3);
+            CHECK (std::abs (octaves) <= 1.001);
+        }
+}
+
+TEST_CASE ("une harmonie rapprochée ne saute pas d'octave pour un rien", "[stack]")
+{
+    Rig rig;
+    VoiceStack::Settings settings;
+    settings.harmonyOn = true;
+    settings.harmonyInterval = { (int) scales::Interval::octaveDown, (int) scales::Interval::octaveUp,
+                                 (int) scales::Interval::thirdUp };
+    rig.start (settings);
+
+    float ratios[PitchShifter::maxExtraVoices] = {};
+
+    // Just inside the reach, coming from inside: the true octave.
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (-1.7), ratios);
+    CHECK (ratios[0] == Approx (0.5 * semitones (-1.7)).margin (1.0e-4));
+
+    // Out of reach: an octave nearer...
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (-3.0), ratios);
+    CHECK (ratios[0] == Approx (semitones (-3.0)).margin (1.0e-4));
+
+    // ...and it stays there while the correction hovers at the edge (a vibrato)...
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (-1.7), ratios);
+    CHECK (ratios[0] == Approx (semitones (-1.7)).margin (1.0e-4));
+
+    // ...until the true octave is well within reach again.
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (-0.5), ratios);
+    CHECK (ratios[0] == Approx (0.5 * semitones (-0.5)).margin (1.0e-4));
+
+    // The same from the top.
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (3.0), ratios);
+    CHECK (ratios[1] == Approx (semitones (3.0)).margin (1.0e-4));
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (1.9), ratios);
+    CHECK (ratios[1] == Approx (semitones (1.9)).margin (1.0e-4));
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (0.5), ratios);
+    CHECK (ratios[1] == Approx (2.0 * semitones (0.5)).margin (1.0e-4));
+
+    // A reset forgets it.
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (-3.0), ratios);
+    rig.stack.reset();
+    rig.stack.ratiosFor (57.0f, scales::allNotes, semitones (-1.7), ratios);
+    CHECK (ratios[0] == Approx (0.5 * semitones (-1.7)).margin (1.0e-4));
+}
