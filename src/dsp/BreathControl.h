@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BreathJudge.h"
 #include "VoiceAnalyzer.h"
 
 #include <array>
@@ -7,13 +8,10 @@
 
 /** Turns breaths down.
 
-    A breath is noise without a note, not hissing like an "s", quieter than
-    the singing, that lasts. hear() follows the sound as it comes in, in
-    steps of 2 ms, and learns two levels by itself: that of the singing and
-    that of the room. A stretch of quiet noise between the two, long
-    enough, is a breath - unless it touches a word: what comes right after
-    the voice is the end of a word, and a noise that swells just before a
-    note is the consonant that begins it.
+    hear() follows the sound as it comes in, in steps of 2 ms, and hands
+    each to a BreathJudge, which says which ones are part of a breath: noise
+    without a note, not hissing like an "s", quieter than the singing, that
+    lasts, and does not touch a word.
 
     Each step is judged a little more than a tenth of a second after it was
     heard, while the sound is still waiting, so process() can turn a breath
@@ -26,7 +24,7 @@
 class BreathControl
 {
 public:
-    static constexpr float maxReductionDb = 80.0f;
+    static constexpr float maxReductionDb = BreathJudge::maxReductionDb;
     static constexpr int maxChannels = 2;
 
     struct Settings
@@ -57,10 +55,14 @@ public:
     /** The reduction being applied, in dB (0 or more). */
     float getReductionDb() const noexcept { return shownReductionDb; }
 
-private:
-    static constexpr int stepMemory = 256; // half a second
-    static constexpr int roomBlocks = 12;
+    /** How long a step is, in samples. Step `n` holds the samples heard
+        from `n * getStepSamples()` on, counted since reset(). */
+    int getStepSamples() const noexcept { return stepLength; }
 
+    /** The judge at work, with what it has learnt. */
+    const BreathJudge& getJudge() const noexcept { return judge; }
+
+private:
     /** Second-order filter keeping what lies above its frequency. */
     struct HighPass
     {
@@ -81,73 +83,18 @@ private:
         float s1 = 0.0f, s2 = 0.0f;
     };
 
-    /** 2 ms of sound, and what is known of it. */
-    struct Step
-    {
-        // Heard
-        float energy = 0.0f;    // mean square of what lies above 300 Hz: no hum, no rumble
-        float sibilance = 0.0f; // 0 to 1
-
-        // Sorted, once the analysis has reached it
-        float levelDb = -300.0f;        // over the 30 ms around it
-        float voiceDb = 0.0f, roomDb = 0.0f; // what was known then of the singing and of the room
-        bool voiced = false;
-        bool candidate = false;         // quiet noise that could be part of a breath
-        std::int64_t run = -1;          // the first step of the stretch of candidates it belongs to; -1: none
-        std::int64_t lastBump = -1;     // the latest step of that stretch that stood out; -1: none
-        float runPeakDb = -300.0f;      // the loudest of that stretch so far
-        float runMeanDb = -300.0f;      // its level so far, as a whole
-        int runLoud = 0;                // how many steps of that stretch, so far, stood above the room by themselves
-        std::int64_t sinceVoice = 0;    // steps since the last one with a note
-
-        // Decided
-        float weight = 0.0f;     // 0: not a breath; up to 1: all of the reduction
-        float underVoice = 0.0f; // its level next to the singing's, in dB
-        float aboveRoom = 0.0f;  // its level above the room's, in dB
-    };
-
-    Step& stepAt (std::int64_t index) noexcept { return steps[(size_t) (index & (stepMemory - 1))]; }
-    const Step& stepAt (std::int64_t index) const noexcept { return steps[(size_t) (index & (stepMemory - 1))]; }
-    float energyAt (std::int64_t index) const noexcept;
-
-    void sort (std::int64_t index, const VoiceAnalyzer& analyzer) noexcept;
-    void decide (std::int64_t index) noexcept;
     float knot (std::int64_t index) const noexcept;
 
     double sampleRate = 48000.0;
     int foresight = 0;
     Settings settings;
-    float sensitivity = 0.5f;
 
     // Listening
     std::array<HighPass, 2> highPass;
     int stepLength = 96, inStep = 0;
     double energySum = 0.0, sibilanceSum = 0.0;
-    std::int64_t heard = 0;     // samples since reset()
-    std::int64_t stepCount = 0; // whole steps since reset()
-    std::array<Step, stepMemory> steps;
-    int voiceKnownSteps = 15, hindsightSteps = 0, lookSteps = 0;
-    int gapSteps = 5, nearNoteSteps = 5, fadeSteps = 20, touchFirstSteps = 20, touchLastSteps = 8, wordSteps = 10;
-    float voiceFallsDb = 0.0f, voiceRise = 1.0f;
-
-    // The stretch of candidates in progress
-    std::int64_t runStart = -1, runLastCandidate = -1, runLastBump = -1;
-    double runEnergy = 0.0;
-    int runLength = 0, runLoud = 0;
-    float runPeakDb = -300.0f;
-    std::int64_t lastVoiced = 0; // the last step of the last word
-    std::int64_t lastNothing = -1; // the last step where nothing at all was recorded; before the first, nothing is known
-    int sungSteps = 0;           // how long the singing in progress has lasted
-    std::int64_t decidedUpTo = -1;
-
-    // Learnt, and kept through reset()
-    bool voiceKnown = false;
-    float voiceDb = 0.0f;
-    float roomDb = -300.0f;                    // the quietest of the last seconds without singing...
-    std::array<float, roomBlocks> roomBlockMin {}; // ...kept as the quietest of each quarter of a second
-    int roomBlock = 0, roomInBlock = 0, roomBlockLength = 125;
-    int roomTrustSteps = 1250;       // pauses heard for this long since nothing at all: what is heard is the room
-    int sinceNothing = 1250;
+    std::int64_t heard = 0; // samples since reset()
+    BreathJudge judge;
 
     // Applying
     float depth = 0.4f, depthStep = 1.0f;

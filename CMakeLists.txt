@@ -50,6 +50,7 @@ target_sources(LaVoix PRIVATE
     src/dsp/DeEsser.cpp
     src/dsp/MouthCleaner.cpp
     src/dsp/BreathControl.cpp
+    src/dsp/BreathJudge.cpp
     src/dsp/PitchCorrector.cpp
     src/dsp/PitchDetector.cpp
     src/dsp/PitchShifter.cpp
