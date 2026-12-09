@@ -28,7 +28,8 @@ jobs:
       group: fabrication-linux-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The debug run of the whole suite is the long part: about 40 minutes in all.
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
 

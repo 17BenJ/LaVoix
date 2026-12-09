@@ -151,13 +151,13 @@ Tu peux scanner en plusieurs fois (un couplet, puis un refrain) : chaque passage
 
 *Ce que montre la bande.*
 
-- La **zone encadrée** : ce qui a été scanné, à sa place dans le morceau. Le trait blanc est la tête de lecture.
+- Le **contour de la prise**, dans une zone un peu plus claire : ce qui a été scanné, à sa place dans le morceau — haut là où ça chante, plat dans les silences. Le trait blanc est la tête de lecture.
 - Les **marques** : une plage pour une respiration, un trait surmonté d'un rond pour un bruit de bouche, un trait surmonté d'un carré pour un pop. Une marque est **pleine** quand son module, à ses réglages du moment, s'occupe de ce bruit ; **estompée** quand il le laisse passer (module éteint, Sensibilité ou Quantité trop basse). Tourne un réglage du Nettoyage : les marques suivent. Laisse la souris sur une marque : une bulle dit ce que c'est.
 - **− et +** : voir plus large, ou de plus près. Quand toute la prise tient dans la bande, elle reste en place et c'est la tête de lecture qui avance ; sinon la prise défile sous la tête de lecture. À l'arrêt, fais glisser la bande à la souris (ou à la molette) pour te promener dans la prise.
 - Le **témoin** dit où en est le plugin pendant la lecture :
   - « reconnue » : ce qu'il entend est bien la prise scannée, au même endroit ;
   - « hors scan » : la lecture est à un endroit qui n'a pas été scanné ;
-  - « prise modifiée » : le son n'est plus celui du scan. L'endroit est entouré en orange dans la bande : re-scanne ce passage ;
+  - « prise modifiée » : le son n'est plus celui du scan. L'endroit passe en orange dans la bande : re-scanne ce passage ;
   - « prise décalée de N ms » : il retrouve la prise, mais un peu plus tôt ou plus tard que là où elle a été scannée (un clip qui a bougé) : re-scanne.
 - Sous la bande, après un export : « **Dernier export : prise reconnue à 100 %** » — ou moins, avec le détail.
 
@@ -170,6 +170,7 @@ Tu peux scanner en plusieurs fois (un couplet, puis un refrain) : chaque passage
 
 - Le plugin reconnaît la prise à sa place dans le morceau : il lui faut la **vue Arrangement**. En vue Session (clips lancés à la volée), il ne la retrouvera pas.
 - Si tu **déplaces, étires ou modifies** le clip après le scan, ou si tu changes la **fréquence d'échantillonnage** du projet, le scan ne correspond plus : re-scanne.
+- Le plugin reconnaît la prise au son qu'il **reçoit**. Un effet placé avant lui sur la piste, s'il ne rend pas exactement le même son à chaque lecture (une modulation, par exemple), l'empêche de la reconnaître : mets LaVoix en premier sur la piste.
 - Seule une lecture normale est scannée : un export ou un gel de piste ne scanne jamais.
 - **30 minutes** de prise au plus. Au-delà, le témoin dit « scan plein (30 min) ».
 - Un scan fait avec cette version devra peut-être être refait avec la suivante.
@@ -177,10 +178,11 @@ Tu peux scanner en plusieurs fois (un couplet, puis un refrain) : chaque passage
 *Ce que j'aimerais que tu regardes, et que tu me dises.*
 
 1. Le scan se fait-il ? (témoin « scan en cours », puis la prise dans la bande.)
-2. Le témoin dit-il « reconnue » : en lecture normale ? en boucle ? après avoir relancé la lecture ailleurs dans la prise ?
+2. Le témoin dit-il « reconnue » : en lecture normale ? en boucle, y compris au moment où la boucle repart ? après avoir relancé la lecture ailleurs dans la prise ?
 3. Après un export — et après un gel de piste — que dit la ligne « Dernier export » ?
 4. La bande est-elle lisible ? Les marques tombent-elles sur les bons bruits ?
-5. Le témoin dit-il parfois « prise décalée de N ms » ? De combien ?
+5. Le témoin dit-il parfois « prise décalée de N ms » ? De combien ? Et si tu ajoutes un autre plugin sur la piste, après LaVoix, est-ce que ça change ?
+6. Après un scan, Ableton te propose-t-il d'enregistrer le projet quand tu le fermes ? Une fois le projet rouvert, la prise est-elle toujours dans la bande ?
 
 ## Télécharger
 
