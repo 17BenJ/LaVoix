@@ -24,6 +24,7 @@ public:
     void resized() override;
 
 private:
+    int getNameWidth() const;
     juce::Rectangle<int> getNoticeBounds() const;
 
     juce::Label name, notice, buildLabel;

@@ -8,7 +8,7 @@ namespace
 {
 const char* const stageNotice = " · étape 4 sur 7";
 constexpr int sidePadding = 20;
-constexpr int nameWidth = 96;
+constexpr int nameGap = 4; // between the name and the notice
 constexpr int noticeHeight = 22;
 constexpr int noticePadding = 20;
 constexpr int buildLabelGap = 10;
@@ -66,11 +66,17 @@ void HeaderBar::refresh()
     presetMenu.refresh();
 }
 
+int HeaderBar::getNameWidth() const
+{
+    // Measured, not fixed: each system writes the same letters a little wider or narrower.
+    return juce::GlyphArrangement::getStringWidthInt (name.getFont(), name.getText()) + nameGap;
+}
+
 juce::Rectangle<int> HeaderBar::getNoticeBounds() const
 {
     const int noticeWidth = juce::GlyphArrangement::getStringWidthInt (notice.getFont(), notice.getText()) + noticePadding;
 
-    return getLocalBounds().reduced (sidePadding, 0).withTrimmedLeft (nameWidth)
+    return getLocalBounds().reduced (sidePadding, 0).withTrimmedLeft (getNameWidth())
                            .removeFromLeft (noticeWidth).withSizeKeepingCentre (noticeWidth, noticeHeight);
 }
 
@@ -97,7 +103,7 @@ void HeaderBar::resized()
 
     presetMenu.setBounds (bounds.removeFromRight (PresetMenu::preferredWidth)
                                 .withSizeKeepingCentre (PresetMenu::preferredWidth, PresetMenu::preferredHeight));
-    name.setBounds (sidePadding, 0, nameWidth, getHeight());
+    name.setBounds (sidePadding, 0, getNameWidth(), getHeight());
 
     const auto pill = getNoticeBounds();
     notice.setBounds (pill);
