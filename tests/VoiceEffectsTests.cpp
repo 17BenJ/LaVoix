@@ -708,6 +708,37 @@ TEST_CASE ("après la voix, le silence est un vrai silence", "[effets]")
     CHECK_FALSE (silentFrom (out, at (1.0) + at (0.15)));
 }
 
+TEST_CASE ("la queue annoncée couvre les copies du doubleur", "[effets]")
+{
+    // What a host asks before it stops feeding a plugin at the end of a clip
+    // or of an export: how long the sound goes on after the last input.
+    const int finDeLaNote = at (0.5);
+    const auto in = withTail (la (0.5), 0.5);
+
+    Plugin plugin (1, 2);
+    plugin.set (ParamIDs::dblOn, 1.0f);
+    plugin.set (ParamIDs::dblAmount, 100.0f);
+    plugin.set (ParamIDs::dblDetune, 20.0f);
+    plugin.set (ParamIDs::dblWidth, 100.0f);
+    const auto out = plugin.play (in);
+
+    const float floor = juce::Decibels::decibelsToGain (-90.0f);
+    int dernier = -1;
+
+    for (int ch = 0; ch < out.getNumChannels(); ++ch)
+        for (int i = 0; i < out.getNumSamples(); ++i)
+            if (std::abs (out.getSample (ch, i)) > floor)
+                dernier = juce::jmax (dernier, i);
+
+    const double queue = plugin.processor.getTailLengthSeconds();
+    INFO ("fin de la note " << finDeLaNote << ", dernier son " << dernier << " soit "
+          << (dernier - finDeLaNote - plugin.latency) * 1000.0 / sampleRate << " ms après le retard ; queue annoncée "
+          << queue << " s");
+    REQUIRE (dernier > finDeLaNote + plugin.latency);
+    CHECK (queue > 0.0);
+    CHECK (dernier <= finDeLaNote + plugin.latency + (int) std::ceil (queue * sampleRate));
+}
+
 TEST_CASE ("le résultat ne dépend pas de la taille des blocs, les trois effets allumés", "[effets]")
 {
     const auto in = withTail (excerpt (tuneInAMinor(), 1.5));

@@ -41,7 +41,10 @@ public:
     const juce::String getName() const override { return "LaVoix"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    /** What still comes out once the host has fed the plugin its latency
+        worth of silence after the last sound: the two copies of the doubler,
+        the later of which is 19 ms behind the voice. */
+    double getTailLengthSeconds() const override { return 0.03; }
 
     //==========================================================================
     int getNumPrograms() override { return 1; }
@@ -114,6 +117,15 @@ public:
     void setSelectedCleaner (int index) noexcept;
 
     //==========================================================================
+    /** The two ways of working. Live: the plugin cleans the voice as it
+        hears it, and nothing more. Scan: it can also listen to the whole
+        take once and keep what it found. Saved with the project, by name;
+        not automatable. */
+    enum class Mode { live = 0, scan = 1 };
+    Mode getMode() const noexcept { return mode.load() == (int) Mode::scan ? Mode::scan : Mode::live; }
+    void setMode (Mode newMode);
+
+    //==========================================================================
     /** Message thread. Gives the plugin the style of a preset (its rank in
         presets::all()): the ten effects in full and the character of the
         autotune, each setting moved as a gesture of the user. Neither the
@@ -166,6 +178,7 @@ private:
     std::atomic<float> breathSensitivity { defaultBreathSensitivity };
     std::atomic<int> selectedCleaner { 0 };
     std::atomic<int> presetIndex { 0 };
+    std::atomic<int> mode { (int) Mode::live };
 
     std::atomic<float>* inGainDb = nullptr;
     std::atomic<float>* outGainDb = nullptr;

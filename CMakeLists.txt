@@ -66,6 +66,7 @@ target_sources(LaVoix PRIVATE
     src/ui/EffectsRack.cpp
     src/ui/HeaderBar.cpp
     src/ui/MeterBar.cpp
+    src/ui/ModeSwitch.cpp
     src/ui/ModuleCatalog.cpp
     src/ui/PitchTrace.cpp
     src/ui/PresetMenu.cpp

@@ -12,6 +12,7 @@ constexpr int nameGap = 4; // between the name and the notice
 constexpr int noticeHeight = 22;
 constexpr int noticePadding = 20;
 constexpr int buildLabelGap = 10;
+constexpr int modeSwitchGap = 16; // between the mode switch and the preset menu
 
 /** "0.4" out of "0.4.0": the notice names the stage, the build code names the build. */
 juce::String shortVersion()
@@ -22,7 +23,8 @@ juce::String shortVersion()
 } // namespace
 
 HeaderBar::HeaderBar (LaVoixProcessor& owner)
-    : presetMenu (owner),
+    : modeSwitch (owner),
+      presetMenu (owner),
       inputGain (owner.getState(), ParamIDs::inGain, theme::text, Knob::LabelPlacement::left),
       outputGain (owner.getState(), ParamIDs::outGain, theme::text, Knob::LabelPlacement::left)
 {
@@ -49,20 +51,23 @@ HeaderBar::HeaderBar (LaVoixProcessor& owner)
     notice.setInterceptsMouseClicks (false, false);
 
     // Tells one build from the next: the same code is on the download page.
+    // The code alone, the mode switch needing the room a word would take.
     buildLabel.setComponentID ("buildId");
-    buildLabel.setText (juce::String ("fabrication ") + buildInfo::id(), juce::dontSendNotification);
+    buildLabel.setText (buildInfo::id(), juce::dontSendNotification);
     buildLabel.setFont (theme::valueFont());
     buildLabel.setColour (juce::Label::textColourId, theme::textDim);
     buildLabel.setBorderSize ({});
     buildLabel.setInterceptsMouseClicks (false, false);
 
-    for (auto* component : std::initializer_list<juce::Component*> { &name, &notice, &buildLabel, &presetMenu,
-                                                                    &inputGain, &outputGain, &inputMeter, &outputMeter })
+    for (auto* component : std::initializer_list<juce::Component*> { &name, &notice, &buildLabel, &modeSwitch,
+                                                                    &presetMenu, &inputGain, &outputGain, &inputMeter,
+                                                                    &outputMeter })
         addAndMakeVisible (component);
 }
 
 void HeaderBar::refresh()
 {
+    modeSwitch.refresh();
     presetMenu.refresh();
 }
 
@@ -103,6 +108,9 @@ void HeaderBar::resized()
 
     presetMenu.setBounds (bounds.removeFromRight (PresetMenu::preferredWidth)
                                 .withSizeKeepingCentre (PresetMenu::preferredWidth, PresetMenu::preferredHeight));
+    bounds.removeFromRight (modeSwitchGap);
+    modeSwitch.setBounds (bounds.removeFromRight (ModeSwitch::preferredWidth)
+                                .withSizeKeepingCentre (ModeSwitch::preferredWidth, ModeSwitch::preferredHeight));
     name.setBounds (sidePadding, 0, getNameWidth(), getHeight());
 
     const auto pill = getNoticeBounds();

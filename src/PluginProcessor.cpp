@@ -19,6 +19,9 @@ const juce::Identifier mouthOnProperty { "mouthOn" };
 const juce::Identifier breathSensitivityProperty { "breathSens" };
 const juce::Identifier selectedCleanerProperty { "selectedCleaner" };
 const juce::Identifier presetProperty { "preset" };
+const juce::Identifier modeProperty { "mode" };
+const char* const liveModeName = "live";
+const char* const scanModeName = "scan";
 const juce::Identifier parameterIdProperty { "id" };
 const juce::Identifier parameterValueProperty { "value" };
 
@@ -436,6 +439,13 @@ void LaVoixProcessor::setBreathSensitivity (float percent)
         updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
+void LaVoixProcessor::setMode (Mode newMode)
+{
+    // Saved with the project without being a parameter: the host is told.
+    if (mode.exchange ((int) newMode) != (int) newMode)
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
 void LaVoixProcessor::setSelectedCleaner (int index) noexcept
 {
     selectedCleaner.store (juce::jlimit (0, numCleaners - 1, index));
@@ -469,6 +479,7 @@ void LaVoixProcessor::getStateInformation (juce::MemoryBlock& destData)
     tree.setProperty (breathSensitivityProperty, getBreathSensitivity(), nullptr);
     tree.setProperty (selectedCleanerProperty, getSelectedCleaner(), nullptr);
     tree.setProperty (presetProperty, juce::String::fromUTF8 (presets::all()[(size_t) getPresetIndex()].name), nullptr);
+    tree.setProperty (modeProperty, getMode() == Mode::scan ? scanModeName : liveModeName, nullptr);
 
     if (const auto xml = tree.createXml())
         copyXmlToBinary (*xml, destData);
@@ -518,6 +529,10 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
     // there were presets), or one this version does not know, opens on
     // "Par défaut".
     presetIndex.store (juce::jmax (0, presets::indexOf (tree.getProperty (presetProperty).toString().toRawUTF8())));
+
+    // The mode, by its name too: a project saved before there were modes, or
+    // one that names a mode this version does not know, opens in Live.
+    mode.store ((int) (tree.getProperty (modeProperty).toString() == scanModeName ? Mode::scan : Mode::live));
 
     // A setting that cannot be read (a project edited by hand, a damaged
     // file) goes back to its default instead of to zero.

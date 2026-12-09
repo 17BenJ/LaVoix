@@ -505,3 +505,102 @@ TEST_CASE ("un projet d'avant l'étape 4 s'ouvre avec Harmonies, Doubleur et For
         CHECK (getParam (unknown, ParamIDs::harmOn) < 0.5f);
     }
 }
+
+// --- The mode: Live or Scan --------------------------------------------------
+
+using Mode = LaVoixProcessor::Mode;
+
+TEST_CASE ("plugin neuf : mode Live", "[processor]")
+{
+    LaVoixProcessor processor;
+    CHECK (processor.getMode() == Mode::live);
+}
+
+TEST_CASE ("le mode est enregistré avec le projet", "[processor]")
+{
+    LaVoixProcessor source;
+    source.setMode (Mode::scan);
+    const auto project = saved (source);
+
+    LaVoixProcessor reopened;
+    load (reopened, project);
+    CHECK (reopened.getMode() == Mode::scan);
+
+    // And back: a project saved in Live reopens a plugin left in Scan in Live.
+    source.setMode (Mode::live);
+    load (reopened, saved (source));
+    CHECK (reopened.getMode() == Mode::live);
+}
+
+TEST_CASE ("un projet sans mode, ou avec un mode inconnu, s'ouvre en Live", "[processor]")
+{
+    const auto withMode = [] (const char* mode)
+    {
+        LaVoixProcessor source;
+        source.setMode (Mode::scan);
+        const auto block = saved (source);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize());
+        REQUIRE (xml != nullptr);
+        REQUIRE (xml->hasAttribute ("mode"));
+        REQUIRE (xml->getStringAttribute ("mode") == "scan");
+
+        if (mode == nullptr)
+            xml->removeAttribute ("mode");
+        else
+            xml->setAttribute ("mode", mode);
+
+        juce::MemoryBlock changed;
+        juce::AudioProcessor::copyXmlToBinary (*xml, changed);
+        return changed;
+    };
+
+    SECTION ("un projet de l'étape 4 : pas de mode")
+    {
+        LaVoixProcessor processor;
+        processor.setMode (Mode::scan);
+        load (processor, withMode (nullptr));
+        CHECK (processor.getMode() == Mode::live);
+    }
+
+    SECTION ("un mode inconnu")
+    {
+        LaVoixProcessor processor;
+        processor.setMode (Mode::scan);
+        load (processor, withMode ("autre"));
+        CHECK (processor.getMode() == Mode::live);
+    }
+
+    SECTION ("un nombre à la place du mot")
+    {
+        LaVoixProcessor processor;
+        processor.setMode (Mode::scan);
+        load (processor, withMode ("1"));
+        CHECK (processor.getMode() == Mode::live);
+    }
+}
+
+TEST_CASE ("changer de mode prévient l'hôte que le projet a changé", "[processor]")
+{
+    LaVoixProcessor processor;
+    HostEars ears;
+    processor.addListener (&ears);
+
+    processor.setMode (Mode::scan);
+    CHECK (ears.stateChanges == 1);
+
+    // Nothing changed: nothing to tell.
+    processor.setMode (Mode::scan);
+    CHECK (ears.stateChanges == 1);
+
+    processor.setMode (Mode::live);
+    CHECK (ears.stateChanges == 2);
+
+    processor.removeListener (&ears);
+}
+
+TEST_CASE ("le mode n'est pas un réglage : toujours 63", "[processor]")
+{
+    LaVoixProcessor processor;
+    processor.setMode (Mode::scan);
+    CHECK (processor.getParameters().size() == 63);
+}

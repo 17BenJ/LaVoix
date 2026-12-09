@@ -12,6 +12,7 @@
 #include "ui/CleaningPanel.h"
 #include "ui/Controls.h"
 #include "ui/MeterBar.h"
+#include "ui/ModeSwitch.h"
 #include "ui/ModuleCatalog.h"
 #include "ui/PitchTrace.h"
 #include "ui/PresetMenu.h"
@@ -1136,7 +1137,8 @@ TEST_CASE ("l'en-tête affiche le code de fabrication", "[editor]")
     auto editor = openEditor (processor);
     auto& label = require<juce::Label> (*editor, "buildId");
 
-    CHECK (label.getText() == "fabrication " + code);
+    // The code alone: the word made way for the mode switch.
+    CHECK (label.getText() == code);
     CHECK (visibleWithin (*editor, label));
 
     // Fully shown, and clear of the input gain to its right.
@@ -2556,6 +2558,39 @@ TEST_CASE ("les réglages des Harmonies sont rangés voix par voix", "[editor]")
     }
 }
 
+TEST_CASE ("le bouton de mode suit le plugin et le commande", "[editor]")
+{
+    using Mode = LaVoixProcessor::Mode;
+
+    LaVoixProcessor processor;
+    auto editor = openEditor (processor);
+    auto& button = require<ModeSwitch> (*editor, "modeSwitch");
+
+    CHECK (visibleWithin (*editor, button));
+    CHECK (button.getShownMode() == Mode::live);
+
+    // A click on the right half.
+    button.choose (Mode::scan);
+    CHECK (processor.getMode() == Mode::scan);
+    CHECK (button.getShownMode() == Mode::scan);
+
+    // The mode changed from elsewhere (a project reopened): the button follows.
+    processor.setMode (Mode::live);
+    pump();
+    CHECK (button.getShownMode() == Mode::live);
+
+    // The mouse: the half clicked is the one chosen.
+    click (button, { (float) button.getWidth() * 0.75f, (float) button.getHeight() * 0.5f });
+    CHECK (processor.getMode() == Mode::scan);
+    click (button, { (float) button.getWidth() * 0.25f, (float) button.getHeight() * 0.5f });
+    CHECK (processor.getMode() == Mode::live);
+
+    // An editor opened on a plugin already in Scan shows Scan at once.
+    processor.setMode (Mode::scan);
+    auto second = openEditor (processor);
+    CHECK (require<ModeSwitch> (*second, "modeSwitch").getShownMode() == Mode::scan);
+}
+
 TEST_CASE ("rien ne se chevauche dans le bandeau", "[editor]")
 {
     LaVoixProcessor processor;
@@ -2563,7 +2598,7 @@ TEST_CASE ("rien ne se chevauche dans le bandeau", "[editor]")
     setValue (processor, ParamIDs::rvbMix, 99.0f); // the longest text the menu can show
     auto editor = openEditor (processor);
 
-    const char* const parts[] = { "pluginName", "stageNotice", "buildId", "presetMenu",
+    const char* const parts[] = { "pluginName", "stageNotice", "buildId", "modeSwitch", "presetMenu",
                                   ParamIDs::inGain, "meterIn", ParamIDs::outGain, "meterOut" };
 
     for (const int width : { 720, 960, 1440 })
