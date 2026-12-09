@@ -23,6 +23,11 @@ inline const juce::Colour danger { 0xffef4444 };
 inline constexpr int designWidth = 960;
 inline constexpr int designHeight = 600;
 
+/** In Scan mode the surface is taller by the strip of the take, which sits
+    under the top strip. */
+inline constexpr int scanHeight = 720;
+inline constexpr int stripHeight = scanHeight - designHeight;
+
 /** How faint the controls of a switched-off module are drawn. */
 inline constexpr float offAlpha = 0.45f;
 
@@ -62,5 +67,6 @@ public:
     void drawPopupMenuBackground (juce::Graphics&, int width, int height) override;
 
     juce::Font getLabelFont (juce::Label&) override;
+    juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
 };
 } // namespace theme

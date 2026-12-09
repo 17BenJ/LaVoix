@@ -8,10 +8,17 @@ constexpr int cleaningWidth = 240;
 constexpr int gap = 6; // each panel is inset by this much inside its cell
 constexpr int refreshRateHz = 30;
 
-/** The window keeps the proportions of the design surface. */
-constexpr int heightFor (int width)
+using Mode = LaVoixProcessor::Mode;
+
+constexpr int surfaceHeightIn (Mode mode)
 {
-    return width * theme::designHeight / theme::designWidth;
+    return mode == Mode::scan ? theme::scanHeight : theme::designHeight;
+}
+
+/** The window keeps the proportions of the design surface of its mode. */
+constexpr int heightFor (int width, Mode mode)
+{
+    return width * surfaceHeightIn (mode) / theme::designWidth;
 }
 } // namespace
 
@@ -19,37 +26,28 @@ LaVoixEditor::LaVoixEditor (LaVoixProcessor& ownerToUse)
     : juce::AudioProcessorEditor (ownerToUse),
       owner (ownerToUse),
       header (ownerToUse),
+      strip (ownerToUse),
       cleaning (ownerToUse),
       autotune (ownerToUse),
-      effects (ownerToUse)
+      effects (ownerToUse),
+      shownMode (ownerToUse.getMode())
 {
     setLookAndFeel (&lookAndFeel);
     setOpaque (true); // paint() fills the whole window
 
-    for (auto* component : std::initializer_list<juce::Component*> { &header, &cleaning, &autotune, &effects })
+    for (auto* component : std::initializer_list<juce::Component*> { &header, &strip, &cleaning, &autotune, &effects })
         surface.addAndMakeVisible (component);
 
     addAndMakeVisible (surface);
-
-    // Lay the panels out once, on the design-size surface.
-    surface.setSize (theme::designWidth, theme::designHeight);
-    auto bounds = surface.getLocalBounds();
-    header.setBounds (bounds.removeFromTop (headerHeight));
-    bounds = bounds.reduced (gap, 0).withTrimmedBottom (gap);
-    auto middle = bounds.removeFromTop (middleHeight);
-    cleaning.setBounds (middle.removeFromLeft (cleaningWidth).reduced (gap));
-    autotune.setBounds (middle.reduced (gap));
-    effects.setBounds (bounds.reduced (gap));
+    layOut();
 
     setResizable (true, true);
-    getConstrainer()->setFixedAspectRatio ((double) theme::designWidth / (double) theme::designHeight);
-    setResizeLimits (LaVoixProcessor::minEditorWidth, heightFor (LaVoixProcessor::minEditorWidth),
-                     LaVoixProcessor::maxEditorWidth, heightFor (LaVoixProcessor::maxEditorWidth));
+    applyLimits();
 
-    // Reopen at the size the window was left at. Only sizes set from here on
+    // Reopen at the width the window was left at. Only sizes set from here on
     // are remembered: applying the limits above already resized the window once.
     const int width = owner.getEditorWidth();
-    setSize (width, heightFor (width));
+    setSize (width, heightFor (width, shownMode));
     rememberSize = true;
 
     refresh();
@@ -68,11 +66,58 @@ void LaVoixEditor::paint (juce::Graphics& g)
     g.fillAll (theme::background);
 }
 
+/** The panels on the design surface of the mode in place: in Scan, the
+    strip of the take between the top strip and the columns, which keep
+    their size. */
+void LaVoixEditor::layOut()
+{
+    const bool scan = shownMode == Mode::scan;
+    surface.setSize (theme::designWidth, surfaceHeightIn (shownMode));
+
+    auto bounds = surface.getLocalBounds();
+    header.setBounds (bounds.removeFromTop (headerHeight));
+    bounds = bounds.reduced (gap, 0).withTrimmedBottom (gap);
+
+    strip.setVisible (scan);
+
+    if (scan)
+        strip.setBounds (bounds.removeFromTop (theme::stripHeight).reduced (gap));
+
+    auto middle = bounds.removeFromTop (middleHeight);
+    cleaning.setBounds (middle.removeFromLeft (cleaningWidth).reduced (gap));
+    autotune.setBounds (middle.reduced (gap));
+    effects.setBounds (bounds.reduced (gap));
+}
+
+void LaVoixEditor::applyLimits()
+{
+    getConstrainer()->setFixedAspectRatio ((double) theme::designWidth / (double) surfaceHeightIn (shownMode));
+    setResizeLimits (LaVoixProcessor::minEditorWidth, heightFor (LaVoixProcessor::minEditorWidth, shownMode),
+                     LaVoixProcessor::maxEditorWidth, heightFor (LaVoixProcessor::maxEditorWidth, shownMode));
+}
+
+/** The mode has changed: the window keeps its width and takes the height
+    of the new mode. */
+void LaVoixEditor::followMode()
+{
+    if (owner.getMode() == shownMode)
+        return;
+
+    const int width = getWidth();
+    rememberSize = false; // the limits resize the window on their way
+    shownMode = owner.getMode();
+    layOut();
+    applyLimits();
+    setSize (width, heightFor (width, shownMode));
+    rememberSize = true;
+    resized();
+}
+
 void LaVoixEditor::resized()
 {
     const float scale = (float) getWidth() / (float) theme::designWidth;
     surface.setTransform (juce::AffineTransform::scale (scale));
-    surface.setBounds (0, 0, theme::designWidth, theme::designHeight);
+    surface.setBounds (0, 0, theme::designWidth, surfaceHeightIn (shownMode));
 
     if (rememberSize)
         owner.setEditorWidth (getWidth());
@@ -81,6 +126,10 @@ void LaVoixEditor::resized()
 void LaVoixEditor::refresh()
 {
     header.refresh();
+
+    if (strip.isVisible())
+        strip.refresh();
+
     cleaning.refresh();
     autotune.refresh();
     effects.refresh();
@@ -92,6 +141,7 @@ void LaVoixEditor::timerCallback()
     const auto elapsed = (float) ((now - lastTickMs) * 0.001);
     lastTickMs = now;
 
+    followMode();
     header.setLevels (owner.getInputMeter().read(), owner.getOutputMeter().read(), elapsed);
     cleaning.tick (elapsed);
     refresh();

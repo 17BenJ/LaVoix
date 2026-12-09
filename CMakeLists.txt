@@ -77,6 +77,7 @@ target_sources(LaVoix PRIVATE
     src/ui/PitchTrace.cpp
     src/ui/PresetMenu.cpp
     src/ui/ScaleKeyboard.cpp
+    src/ui/TakeStrip.cpp
     src/ui/Theme.cpp)
 
 target_include_directories(LaVoix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -68,6 +68,15 @@ LookAndFeel::LookAndFeel()
     setColour (juce::ComboBox::textColourId, text);
     setColour (juce::ComboBox::arrowColourId, textDim);
 
+    setColour (juce::TextButton::buttonColourId, inset);
+    setColour (juce::TextButton::buttonOnColourId, inset);
+    setColour (juce::TextButton::textColourOffId, text);
+    setColour (juce::TextButton::textColourOnId, text);
+
+    setColour (juce::TooltipWindow::backgroundColourId, panel);
+    setColour (juce::TooltipWindow::textColourId, text);
+    setColour (juce::TooltipWindow::outlineColourId, border);
+
     setColour (juce::PopupMenu::backgroundColourId, panel);
     setColour (juce::PopupMenu::textColourId, text);
     setColour (juce::PopupMenu::highlightedBackgroundColourId, border.brighter (0.25f));
@@ -165,5 +174,10 @@ void LookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int width, int hei
 juce::Font LookAndFeel::getLabelFont (juce::Label& label)
 {
     return label.getFont();
+}
+
+juce::Font LookAndFeel::getTextButtonFont (juce::TextButton&, int)
+{
+    return font (12.0f, true);
 }
 } // namespace theme

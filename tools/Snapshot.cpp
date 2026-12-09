@@ -1,17 +1,22 @@
 // Renders the LaVoix window to a PNG file without a host, so that its look
 // can be checked (and shown on the download page) from a plain command line.
 //
-//   lavoix_snapshot <output.png> [effect index 0-9] [demo] [line=0-3] [width=720-1440] [preset=0-8]
+//   lavoix_snapshot <output.png> [effect index 0-9] [demo] [scan] [line=0-3] [width=720-1440] [preset=0-8]
 //
 // "demo" switches a few modules on and sings a phrase to the plugin, so that
-// the picture shows it at work. "line" chooses the line of the cleaning
-// column, "width" the width of the window, "preset" the preset in place (its
-// rank in the menu).
+// the picture shows it at work. "scan" puts the plugin in Scan mode, has it
+// scan the demonstration take and plays that take to it again, so that the
+// strip shows the take and says it is recognised. "line" chooses the line of
+// the cleaning column, "width" the width of the window, "preset" the preset
+// in place (its rank in the menu).
 
 #include "BuildInfo.h"
 #include "PluginProcessor.h"
 #include "params/ParamIDs.h"
+#include "support/FakeHost.h"
 #include "support/Phrases.h"
+#include "support/ScanBench.h"
+#include "support/Take.h"
 #include "ui/CleaningPanel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -57,6 +62,16 @@ void singDemoPhrase (LaVoixProcessor& processor)
     }
 }
 
+/** A host plays the demonstration take once for the plugin to scan it; the
+    whole take is on show in the strip. */
+void scanDemoTake (LaVoixProcessor& processor, testing::FakeHost& host, const testing::Take& take)
+{
+    processor.setRateAndBufferSizeDetails (48000.0, 512);
+    processor.prepareToPlay (48000.0, 512);
+    processor.setStripSeconds (LaVoixProcessor::defaultStripSeconds);
+    testing::scanWithPlugin (processor, host, take.sound, { 0, take.sound.getNumSamples() });
+}
+
 CleaningPanel* findCleaning (juce::Component& parent)
 {
     for (auto* child : parent.getChildren())
@@ -76,17 +91,18 @@ int main (int argc, char* argv[])
 {
     if (argc < 2)
     {
-        std::cerr << "usage: lavoix_snapshot <output.png> [effect index 0-9] [demo] [line=0-3] [width=720-1440] [preset=0-8]\n";
+        std::cerr << "usage: lavoix_snapshot <output.png> [effect index 0-9] [demo] [scan] [line=0-3] [width=720-1440] [preset=0-8]\n";
         return 1;
     }
 
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
+    testing::FakeHost host; // outlives the plugin it plays to
     LaVoixProcessor processor;
 
     if (argc >= 3)
         processor.setSelectedEffect (juce::String (argv[2]).getIntValue());
 
-    bool demo = false;
+    bool demo = false, scan = false;
     int preset = -1;
 
     for (int i = 3; i < argc; ++i)
@@ -95,6 +111,8 @@ int main (int argc, char* argv[])
 
         if (argument == "demo")
             demo = true;
+        else if (argument == "scan")
+            scan = true;
         else if (argument.startsWith ("line="))
             processor.setSelectedCleaner (argument.fromFirstOccurrenceOf ("=", false, false).getIntValue());
         else if (argument.startsWith ("width="))
@@ -113,18 +131,33 @@ int main (int argc, char* argv[])
     if (demo)
         singDemoPhrase (processor);
 
+    const auto take = testing::makeTake();
+
+    if (scan)
+        scanDemoTake (processor, host, take);
+
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
 
     // Give the window's timer a moment to pick up meters and state: in the
-    // demo, until the de-esser's line shows what it has just done.
+    // demo, until the de-esser's line shows what it has just done. With a
+    // scan, the host goes on playing the take meanwhile: two seconds of it,
+    // for the plugin to say it knows it.
     const auto* cleaning = findCleaning (*editor);
+    std::int64_t played = 0;
 
     for (int waited = 0; waited < 1000; waited += 10)
     {
+        if (scan && played < 2 * 48000)
+        {
+            testing::play (processor, host, take.sound, { played, played + 4800 });
+            played += 4800;
+        }
+
         juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
 
-        if (demo && cleaning != nullptr ? cleaning->getShownReductionDb (LaVoixProcessor::Cleaner::deEsser) > 0.0f
-                                        : waited >= 140)
+        if (scan ? played >= 2 * 48000 && waited >= 140
+                 : demo && cleaning != nullptr ? cleaning->getShownReductionDb (LaVoixProcessor::Cleaner::deEsser) > 0.0f
+                                               : waited >= 140)
             break;
     }
 
