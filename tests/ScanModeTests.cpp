@@ -289,6 +289,34 @@ TEST_CASE ("armé, rien ne se passe tant que l'hôte ne joue pas", "[scanmode]")
     CHECK (engine.isArmed());
 }
 
+TEST_CASE ("le témoin ne dit jamais « analyse en cours » quand il n'y a rien à analyser", "[scanmode]")
+{
+    Plugin plugin;
+    auto& engine = plugin.engine();
+    plugin.processor.setMode (Mode::scan);
+    std::atomic<bool> stop { false };
+
+    // The background thread is woken and asked to finish again and again,
+    // as it is each time the plugin is prepared: with nothing to digest,
+    // whoever looks at the status meanwhile never reads "analyse en cours".
+    std::thread waker ([&]
+    {
+        while (! stop.load())
+            engine.waitForDigestion (1000);
+    });
+
+    int wrong = 0;
+
+    for (int i = 0; i < 200000; ++i)
+        wrong += engine.getStatus() == Status::digesting ? 1 : 0;
+
+    stop.store (true);
+    waker.join();
+
+    CHECK (wrong == 0);
+    CHECK (engine.getStatus() == Status::noScan);
+}
+
 TEST_CASE ("la lecture démarre le scan, son arrêt le termine et désarme", "[scanmode]")
 {
     const auto take = makeTake();

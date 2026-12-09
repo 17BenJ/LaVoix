@@ -710,8 +710,6 @@ void Digester::run()
     True while something is still open or waiting. */
 bool Digester::work()
 {
-    busy.store (true, std::memory_order_release);
-
     // Read before the queue is: what was said before a flush was asked for
     // is in the builder by the time it is flushed.
     const int asked = flushesAsked.load (std::memory_order_acquire);
@@ -722,8 +720,12 @@ bool Digester::work()
         const juce::ScopedLock locked (builderLock);
         Event events[256];
 
-        for (;;)
+        // Busy from the moment something is taken out of the queue until
+        // what it opened is closed and published - never for a look at an
+        // empty queue, which is all a wake-up for nothing is.
+        while (queue.getNumWaiting() > 0)
         {
+            busy.store (true, std::memory_order_release);
             const int count = queue.pop (events, 256);
 
             if (count == 0 || threadShouldExit())
@@ -783,16 +785,17 @@ bool Digester::work()
         publish (std::move (one));
     }
 
+    // Said before the flush is answered: whoever waited for it finds the
+    // thread at rest.
+    if (! open)
+        busy.store (false, std::memory_order_release);
+
     if (asked != flushesDone.load (std::memory_order_acquire))
     {
         flushesDone.store (asked, std::memory_order_release);
         flushed.signal();
     }
 
-    if (open)
-        return true;
-
-    busy.store (false, std::memory_order_release);
-    return queue.getNumWaiting() > 0;
+    return open || queue.getNumWaiting() > 0;
 }
 } // namespace scan

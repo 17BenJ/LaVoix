@@ -897,6 +897,32 @@ TEST_CASE ("le fil d'arrière-plan publie tout seul", "[capture]")
     CHECK (published[1].passage.cells.size() < published[0].passage.cells.size());
 }
 
+TEST_CASE ("un fil d'arrière-plan réveillé pour rien ne se dit pas occupé", "[capture]")
+{
+    scan::EventQueue queue;
+    scan::Digester digester (queue, [] (scan::Finished) {});
+    digester.setFormat (captureFormatFor (48000.0));
+
+    // Woken again and again with nothing to read: whoever asks in the
+    // middle of it must not be told that something is being digested.
+    int saidBusy = 0;
+
+    for (int i = 0; i < 20000; ++i)
+    {
+        digester.wake();
+        saidBusy += digester.isBusy() ? 1 : 0;
+    }
+
+    // And once it has answered that it is done, it is.
+    for (int i = 0; i < 2000; ++i)
+    {
+        REQUIRE (digester.waitUntilIdle (1000));
+        saidBusy += digester.isBusy() ? 1 : 0;
+    }
+
+    CHECK (saidBusy == 0);
+}
+
 TEST_CASE ("la file a débordé et plus rien n'arrive : le fil abandonne ce qui était en cours", "[capture]")
 {
     const auto told = sayTheTake();
