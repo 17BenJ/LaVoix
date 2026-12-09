@@ -1,0 +1,544 @@
+#include "Engine.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace scan
+{
+namespace
+{
+constexpr int verdictsKept = 4096;
+
+// Ticks come twenty times a second: this many without a block, and the
+// host is taken to have stopped calling.
+constexpr int quietTicksForStopped = 6;
+} // namespace
+
+Engine::Engine()
+    : verdicts (verdictsKept),
+      digester (queue, [this] (Finished finished) { publish (finished); })
+{
+}
+
+Engine::~Engine() = default;
+
+bool Engine::isAtThisRate (const Scan& scan) const noexcept
+{
+    return std::abs (scan.getSampleRate() - sampleRate.load (std::memory_order_relaxed)) < 1.0e-6;
+}
+
+int Engine::toMilliseconds (int samples) const noexcept
+{
+    return (int) std::lround (1000.0 * (double) samples / sampleRate.load (std::memory_order_relaxed));
+}
+
+//==============================================================================
+void Engine::prepare (double newSampleRate, const CaptureFormat& format)
+{
+    armed.store (false);
+
+    // What was heard so far becomes a passage as it stands.
+    digester.wake();
+    digester.waitUntilIdle (2000);
+
+    // Whatever is still on its way was heard in the old format: it is dropped.
+    handover.change ([this] (const Scan&)
+    {
+        generation.fetch_add (1);
+        return std::shared_ptr<const Scan>();
+    });
+
+    sampleRate.store (newSampleRate);
+    recorder.prepare (format);
+    digester.setFormat (format);
+    fingerprinter.prepare (newSampleRate);
+    recognizer.prepare (newSampleRate);
+
+    captured = 0;
+    lastPosition = -1;
+    nextPosition = exportPosition = 0;
+    wasPlaying = wasListening = false;
+    wasRealtime = true;
+
+    playing.store (false);
+    unlocated.store (false);
+    scanning.store (false);
+    lastVerdict.store ((int) Verdict::none);
+    shiftKnown.store (false);
+    shiftSamples.store (0);
+}
+
+void Engine::setScanMode (bool shouldScan)
+{
+    scanMode.store (shouldScan);
+
+    if (! shouldScan)
+    {
+        armed.store (false);
+        lastVerdict.store ((int) Verdict::none);
+    }
+}
+
+void Engine::setArmed (bool shouldBeArmed)
+{
+    if (! shouldBeArmed)
+    {
+        armed.store (false);
+        return;
+    }
+
+    if (! scanMode.load())
+        return;
+
+    // What may still be kept: thirty minutes, less what the scan holds now.
+    const auto scan = handover.latest();
+    const double held = isAtThisRate (*scan) ? scan->getScannedSeconds() : 0.0;
+    budget.store ((std::int64_t) std::floor (juce::jmax (0.0, maxScanSeconds - held) * sampleRate.load()));
+
+    full.store (false);
+    armCount.fetch_add (1);
+    armed.store (true);
+}
+
+void Engine::erase()
+{
+    armed.store (false);
+    full.store (false);
+
+    // The generation moves on with every other change shut out: a passage
+    // on its way either got in before, and goes now, or finds itself outdated.
+    handover.change ([this] (const Scan&)
+    {
+        generation.fetch_add (1);
+        return std::make_shared<const Scan>();
+    });
+
+    scanHasChanged();
+}
+
+void Engine::setScan (Scan loaded)
+{
+    armed.store (false);
+    full.store (false);
+
+    auto next = std::make_shared<const Scan> (std::move (loaded));
+
+    handover.change ([this, &next] (const Scan&)
+    {
+        generation.fetch_add (1);
+        return next;
+    });
+
+    scanHasChanged();
+}
+
+/** The digester's thread: one more passage for the scan. */
+void Engine::publish (const Finished& finished)
+{
+    const auto outdated = [this, &finished]
+    {
+        return ((generation.load() ^ finished.generation) & 0xffff) != 0;
+    };
+
+    for (;;)
+    {
+        if (outdated())
+            return;
+
+        // Made away from everybody else: a long scan takes a while to write
+        // down. If the scan changed meanwhile, it is made again.
+        const auto base = handover.latest();
+        const double rate = sampleRate.load();
+        const auto next = std::make_shared<const Scan> (base->with (rate, finished.passage));
+        bool done = false, again = false;
+
+        handover.change ([&] (const Scan& latestOne) -> std::shared_ptr<const Scan>
+        {
+            if (outdated())
+                return nullptr;
+
+            if (&latestOne != base.get())
+            {
+                again = true;
+                return nullptr;
+            }
+
+            done = true;
+            return next;
+        });
+
+        if (done)
+            scanHasChanged();
+
+        if (! again)
+            return;
+    }
+}
+
+/** Whoever changed the scan: what was held against the take was held
+    against another scan. */
+void Engine::scanHasChanged()
+{
+    const juce::ScopedLock locked (spansLock);
+    Event events[64];
+
+    while (verdicts.pop (events, 64) > 0)
+    {
+    }
+
+    changedCells.clear();
+}
+
+//==============================================================================
+void Engine::process (const float* const* channels, int numChannels, int numSamples, std::int64_t inputTime,
+                      const Transport& transport, bool realtime, float sibilantHz) noexcept
+{
+    blocksSeen.fetch_add (1, std::memory_order_relaxed);
+
+    if (numSamples <= 0)
+        return;
+
+    const Scan& scan = handover.read();
+
+    if (handover.getTakeCount() != takesSeen)
+    {
+        // Another scan: nothing said so far holds.
+        takesSeen = handover.getTakeCount();
+        recognizer.forget();
+        lastVerdict.store ((int) Verdict::none, std::memory_order_relaxed);
+        shiftKnown.store (false, std::memory_order_relaxed);
+        shiftSamples.store (0, std::memory_order_relaxed);
+
+        Event marker {};
+        marker.type = Event::Type::reset;
+        verdicts.push (marker);
+    }
+
+    // Where the block lies in the song. A host that says it plays and does
+    // not move does not say where it is.
+    const bool hasPlace = transport.hasPosition && transport.position >= 0;
+    const bool stuck = wasPlaying && transport.playing && hasPlace && transport.position == lastPosition;
+    const bool located = transport.playing && hasPlace && ! stuck;
+    const bool inScanMode = scanMode.load (std::memory_order_relaxed);
+
+    // Scanner
+    const auto arms = armCount.load (std::memory_order_relaxed);
+
+    if (arms != armsSeen)
+    {
+        armsSeen = arms;
+        captured = 0;
+    }
+
+    bool capture = inScanMode && realtime && located && armed.load (std::memory_order_relaxed);
+
+    if (capture && captured + numSamples > budget.load (std::memory_order_relaxed))
+    {
+        // Thirty minutes are scanned: no more.
+        capture = false;
+        armed.store (false, std::memory_order_relaxed);
+        full.store (true, std::memory_order_relaxed);
+    }
+
+    if (capture)
+        captured += numSamples;
+    else if (captured > 0 && wasPlaying && ! transport.playing)
+        armed.store (false, std::memory_order_relaxed); // the playback that was scanned has ended
+
+    recorder.block (inputTime, numSamples, located ? transport.position : 0, capture, sibilantHz,
+                    generation.load (std::memory_order_relaxed));
+
+    // A render: its own figures, from its first block on.
+    if (! realtime)
+    {
+        if (wasRealtime || (located && transport.position < exportPosition))
+        {
+            exportRecognised.store (0, std::memory_order_relaxed);
+            exportChanged.store (0, std::memory_order_relaxed);
+            exportOutside.store (0, std::memory_order_relaxed);
+            exportShiftKnown.store (false, std::memory_order_relaxed);
+            exportShiftSamples.store (0, std::memory_order_relaxed);
+        }
+
+        if (located)
+            exportPosition = transport.position;
+    }
+
+    const bool listening = inScanMode && located;
+
+    if (listening)
+    {
+        // A jump: a new reading of the take.
+        if (wasListening && transport.position != nextPosition)
+            recognizer.reset();
+
+        int recognised = 0, changed = 0, outside = 0;
+
+        fingerprinter.push (channels, numChannels, numSamples, transport.position, [&] (std::int64_t subCell)
+        {
+            if (subCell % subCellsPerCell == subCellsPerCell - 1 && fingerprinter.hasCellEndingAt (subCell))
+                recorder.cell (subCell / subCellsPerCell, fingerprinter.cellEndingAt (subCell));
+
+            const auto judged = recognizer.push (fingerprinter, subCell, scan);
+
+            if (judged.verdict == Verdict::none)
+                return;
+
+            recognised += judged.verdict == Verdict::recognised ? 1 : 0;
+            changed += judged.verdict == Verdict::changed ? 1 : 0;
+            outside += judged.verdict == Verdict::outside ? 1 : 0;
+            lastVerdict.store ((int) judged.verdict, std::memory_order_relaxed);
+
+            Event told {};
+            told.type = Event::Type::cell;
+            told.time = judged.cell;
+            told.flag = (std::uint8_t) judged.verdict;
+            verdicts.push (told);
+        });
+
+        nextPosition = transport.position + numSamples;
+        shiftKnown.store (recognizer.isShiftKnown(), std::memory_order_relaxed);
+        shiftSamples.store (recognizer.getShiftSamples(), std::memory_order_relaxed);
+
+        if (! realtime)
+        {
+            exportRecognised.fetch_add (recognised, std::memory_order_relaxed);
+            exportChanged.fetch_add (changed, std::memory_order_relaxed);
+            exportOutside.fetch_add (outside, std::memory_order_relaxed);
+
+            if (recognizer.isShiftKnown())
+            {
+                exportShiftSamples.store (recognizer.getShiftSamples(), std::memory_order_relaxed);
+                exportShiftKnown.store (true, std::memory_order_relaxed);
+            }
+        }
+    }
+    else if (wasListening)
+    {
+        // The host stopped, or no longer says where it is: whatever comes
+        // next may be something else altogether.
+        fingerprinter.reset();
+        recognizer.forget();
+        shiftKnown.store (false, std::memory_order_relaxed);
+        shiftSamples.store (0, std::memory_order_relaxed);
+    }
+
+    wasListening = listening;
+    wasPlaying = transport.playing;
+    wasRealtime = realtime;
+    lastPosition = hasPlace ? transport.position : -1;
+
+    playing.store (transport.playing, std::memory_order_relaxed);
+    unlocated.store (transport.playing && ! located, std::memory_order_relaxed);
+    scanning.store (capture, std::memory_order_relaxed);
+    playPosition.store (hasPlace ? transport.position + (transport.playing ? numSamples : 0) : -1,
+                        std::memory_order_relaxed);
+}
+
+//==============================================================================
+Status Engine::getStatus() const noexcept
+{
+    if (scanning.load())
+        return Status::scanning;
+
+    if (full.load())
+        return Status::full;
+
+    if (armed.load())
+        return unlocated.load() ? Status::noPosition : Status::waiting;
+
+    // The capture stays open a moment for what the cleaners say late - as
+    // long as the host calls: if it does not, nothing more will be said.
+    if (digester.isBusy() || (recorder.isOpen() && calling.load()))
+        return Status::digesting;
+
+    const auto scan = handover.latest();
+
+    if (scan->isEmpty())
+        return Status::noScan;
+
+    if (! isAtThisRate (*scan))
+        return Status::otherRate;
+
+    if (! playing.load())
+        return Status::stopped;
+
+    if (unlocated.load())
+        return Status::noPosition;
+
+    switch ((Verdict) lastVerdict.load())
+    {
+        case Verdict::recognised: return Status::recognised;
+        case Verdict::outside:    return Status::outside;
+        case Verdict::changed:    return shiftKnown.load() ? Status::shifted : Status::changed;
+        case Verdict::none:       break;
+    }
+
+    return Status::stopped;
+}
+
+int Engine::getShiftMs() const noexcept
+{
+    return shiftKnown.load() ? toMilliseconds (shiftSamples.load()) : 0;
+}
+
+Summary Engine::getExportSummary() const noexcept
+{
+    Summary summary;
+    const int recognised = exportRecognised.load(), changed = exportChanged.load(), outside = exportOutside.load();
+    const int total = recognised + changed + outside;
+
+    if (total <= 0)
+        return summary;
+
+    summary.known = true;
+
+    // Never rounded up: "100 %" is all of it, and what is not there is not shown.
+    summary.recognised = (int) ((100LL * recognised) / total);
+
+    if (outside == 0)
+    {
+        summary.changed = 100 - summary.recognised;
+    }
+    else if (changed == 0)
+    {
+        summary.outside = 100 - summary.recognised;
+    }
+    else
+    {
+        summary.recognised = juce::jmin (summary.recognised, 98);
+        summary.changed = juce::jlimit (1, 99 - summary.recognised, (int) std::lround (100.0 * changed / total));
+        summary.outside = 100 - summary.recognised - summary.changed;
+    }
+
+    summary.shiftKnown = exportShiftKnown.load();
+    summary.shiftMs = summary.shiftKnown ? toMilliseconds (exportShiftSamples.load()) : 0;
+    return summary;
+}
+
+std::vector<std::pair<std::int64_t, std::int64_t>> Engine::getChangedSpans() const
+{
+    const std::int64_t cell = cellSamples (sampleRate.load());
+    const juce::ScopedLock locked (spansLock);
+
+    auto spans = changedCells;
+
+    for (auto& span : spans)
+    {
+        span.first *= cell;
+        span.second = (span.second + 1) * cell;
+    }
+
+    return spans;
+}
+
+/** A verdict on a cell: held against the take, or no longer. */
+void Engine::note (std::int64_t cell, Verdict verdict)
+{
+    auto& spans = changedCells;
+
+    if (verdict == Verdict::changed)
+    {
+        // The first stretch that ends on the cell before this one, or later.
+        auto touching = std::lower_bound (spans.begin(), spans.end(), cell,
+                                          [] (const auto& span, std::int64_t c) { return span.second < c - 1; });
+
+        if (touching == spans.end() || touching->first > cell + 1)
+        {
+            spans.insert (touching, { cell, cell });
+            return;
+        }
+
+        touching->first = std::min (touching->first, cell);
+        touching->second = std::max (touching->second, cell);
+
+        const auto next = touching + 1;
+
+        if (next != spans.end() && next->first <= touching->second + 1)
+        {
+            touching->second = std::max (touching->second, next->second);
+            spans.erase (next);
+        }
+
+        return;
+    }
+
+    auto holding = std::lower_bound (spans.begin(), spans.end(), cell,
+                                     [] (const auto& span, std::int64_t c) { return span.second < c; });
+
+    if (holding == spans.end() || holding->first > cell)
+        return;
+
+    if (holding->first == cell && holding->second == cell)
+    {
+        spans.erase (holding);
+    }
+    else if (holding->first == cell)
+    {
+        ++holding->first;
+    }
+    else if (holding->second == cell)
+    {
+        --holding->second;
+    }
+    else
+    {
+        const std::pair<std::int64_t, std::int64_t> after { cell + 1, holding->second };
+        holding->second = cell - 1;
+        spans.insert (holding + 1, after);
+    }
+}
+
+void Engine::tick()
+{
+    {
+        const juce::ScopedLock locked (spansLock);
+        Event events[256];
+
+        for (;;)
+        {
+            const int count = verdicts.pop (events, 256);
+
+            if (count == 0)
+                break;
+
+            for (int i = 0; i < count; ++i)
+            {
+                if (events[i].type == Event::Type::reset)
+                    changedCells.clear();
+                else
+                    note (events[i].time, (Verdict) events[i].flag);
+            }
+        }
+    }
+
+    const auto blocks = blocksSeen.load();
+
+    if (blocks != blocksAtLastTick)
+    {
+        blocksAtLastTick = blocks;
+        quietTicks = 0;
+        calling.store (true);
+    }
+    else if (quietTicks < quietTicksForStopped && ++quietTicks == quietTicksForStopped)
+    {
+        // The host no longer calls: it plays nothing, and what was being
+        // scanned has ended.
+        calling.store (false);
+        playing.store (false);
+        unlocated.store (false);
+
+        if (scanning.exchange (false))
+            armed.store (false);
+    }
+
+    if (queue.getNumWaiting() > 0 || recorder.isOpen())
+        digester.wake();
+}
+
+bool Engine::waitForDigestion (int timeoutMs)
+{
+    digester.wake();
+    return digester.waitUntilIdle (timeoutMs);
+}
+} // namespace scan

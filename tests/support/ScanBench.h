@@ -1,5 +1,7 @@
 #pragma once
 
+#include "FakeHost.h"
+#include "PluginProcessor.h"
 #include "dsp/SignalPath.h"
 #include "scan/Capture.h"
 #include "scan/Fingerprint.h"
@@ -10,11 +12,13 @@
 
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <utility>
 #include <vector>
 
 /** Benches for the Scan mode: a song played to the capture as a host would
-    play it, without the plugin around it and without a thread. */
+    play it, without the plugin around it and without a thread; then the
+    plugin itself, played by a host that says where it is in the song. */
 namespace testing
 {
 /** A stretch of the song the host plays, in samples: [from, to[. */
@@ -319,5 +323,92 @@ inline Heard recognise (const scan::Scan& scanned, const juce::AudioBuffer<float
     heard.shiftKnown = recognizer.isShiftKnown();
     heard.shiftSamples = recognizer.getShiftSamples();
     return heard;
+}
+//==============================================================================
+/** The song `samples` later (earlier if negative); silence where nothing comes from. */
+inline juce::AudioBuffer<float> moved (const juce::AudioBuffer<float>& song, int samples)
+{
+    juce::AudioBuffer<float> result (1, song.getNumSamples());
+    result.clear();
+
+    for (int i = 0; i < song.getNumSamples(); ++i)
+        if (i - samples >= 0 && i - samples < song.getNumSamples())
+            result.setSample (0, i, song.getSample (0, i - samples));
+
+    return result;
+}
+
+/** What the plugin gives out for `song[stretch.from, stretch.to[`, which the
+    host plays at those very positions: silence where the song has nothing.
+    The host is left playing. `beforeBlock (index)` is called before each
+    block is handed over. */
+inline juce::AudioBuffer<float> play (LaVoixProcessor& processor, FakeHost& host, const juce::AudioBuffer<float>& song,
+                                      Play stretch, const std::vector<int>& blocks = { 512 },
+                                      const std::function<void (int)>& beforeBlock = nullptr)
+{
+    const int outputs = processor.getTotalNumOutputChannels();
+    const int channels = juce::jmax (processor.getTotalNumInputChannels(), outputs);
+
+    juce::AudioBuffer<float> output (outputs, (int) juce::jmax (std::int64_t (0), stretch.to - stretch.from));
+    juce::AudioBuffer<float> block;
+    juce::MidiBuffer midi;
+    processor.setPlayHead (&host);
+    host.playing = true;
+    size_t turn = 0;
+
+    for (std::int64_t position = stretch.from; position < stretch.to;)
+    {
+        const int length = (int) juce::jmin ((std::int64_t) blocks[turn % blocks.size()], stretch.to - position);
+        block.setSize (channels, length, false, false, true);
+        block.clear();
+
+        for (int i = 0; i < length; ++i)
+            if (position + i >= 0 && position + i < song.getNumSamples())
+                for (int ch = 0; ch < channels; ++ch)
+                    block.setSample (ch, i, song.getSample (0, (int) (position + i)));
+
+        host.position = position;
+
+        if (beforeBlock != nullptr)
+            beforeBlock ((int) turn);
+
+        processor.processBlock (block, midi);
+
+        for (int ch = 0; ch < outputs; ++ch)
+            output.copyFrom (ch, (int) (position - stretch.from), block, ch, 0, length);
+
+        position += length;
+        ++turn;
+    }
+
+    host.position = stretch.to;
+    return output;
+}
+
+/** The host stopped, where it is: the plugin is handed silence. */
+inline void idle (LaVoixProcessor& processor, FakeHost& host, double seconds)
+{
+    const int channels = juce::jmax (processor.getTotalNumInputChannels(), processor.getTotalNumOutputChannels());
+    juce::AudioBuffer<float> block (channels, 512);
+    juce::MidiBuffer midi;
+    processor.setPlayHead (&host);
+    host.playing = false;
+
+    for (auto left = (std::int64_t) std::llround (seconds * processor.getSampleRate()); left > 0; left -= 512)
+    {
+        block.clear();
+        processor.processBlock (block, midi);
+    }
+}
+
+/** Scan mode, Scanner, the host plays the stretch and stops; then the time
+    it takes for the passage to be in the scan. False if that took too long. */
+inline bool scanWithPlugin (LaVoixProcessor& processor, FakeHost& host, const juce::AudioBuffer<float>& song, Play stretch)
+{
+    processor.setMode (LaVoixProcessor::Mode::scan);
+    processor.getScanEngine().setArmed (true);
+    play (processor, host, song, stretch);
+    idle (processor, host, 0.3);
+    return processor.getScanEngine().waitForDigestion (20000);
 }
 } // namespace testing

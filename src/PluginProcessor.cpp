@@ -20,6 +20,8 @@ const juce::Identifier breathSensitivityProperty { "breathSens" };
 const juce::Identifier selectedCleanerProperty { "selectedCleaner" };
 const juce::Identifier presetProperty { "preset" };
 const juce::Identifier modeProperty { "mode" };
+const juce::Identifier scanProperty { "scan" };
+const juce::Identifier stripSecondsProperty { "stripSeconds" };
 const char* const liveModeName = "live";
 const char* const scanModeName = "scan";
 const juce::Identifier parameterIdProperty { "id" };
@@ -79,6 +81,9 @@ LaVoixProcessor::LaVoixProcessor()
     voice.formantOn = state.getRawParameterValue (ParamIDs::fmtOn);
     voice.formantShift = state.getRawParameterValue (ParamIDs::fmtShift);
 
+    // What the cleaners find is told to the Scan mode, which keeps it while it scans.
+    signalPath.setFindings (&scanEngine.getFindings());
+
     startTimerHz (lockWatchHz);
 }
 
@@ -105,6 +110,14 @@ void LaVoixProcessor::prepareToPlay (double sampleRate, int)
     inputPeakThen.prepare (sampleRate, signalPath.getLatencySamples());
     clock = 0;
     outGainKnown = false;
+
+    scan::CaptureFormat format;
+    format.sampleRate = sampleRate;
+    format.stepSamples = signalPath.getBreathStepSamples();
+    format.foresightSamples = signalPath.getForesightSamples();
+    format.popInterval = signalPath.getPopInterval();
+    format.findingsDelay = signalPath.getFindingsDelaySamples();
+    scanEngine.prepare (sampleRate, format);
 }
 
 void LaVoixProcessor::releaseResources()
@@ -129,6 +142,7 @@ bool LaVoixProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 void LaVoixProcessor::reset()
 {
     signalPath.reset();
+    scanEngine.pathWasReset();
     inGain.setCurrentAndTargetValue (inGain.getTargetValue());
     outGain.setCurrentAndTargetValue (outGain.getTargetValue());
 
@@ -184,6 +198,10 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
         inputPeak = juce::jmax (inputPeak, buffer.getMagnitude (ch, 0, numSamples));
 
     inputMeter.pushPeak (inputPeakThen.push (inputPeak, clock, numSamples));
+
+    // The Scan mode listens to what goes in. It changes nothing of it.
+    scanEngine.process (buffer.getArrayOfReadPointers(), numChannels, numSamples, signalPath.getInputTime(),
+                        readTransport(), ! isNonRealtime(), signalPath.getSibilantFrequencyHz());
 
     SignalPath::Settings settings;
     settings.deEsserOn = ! bypassed && voice.deEsserOn->load() > 0.5f;
@@ -248,6 +266,37 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
         outputMeter.push (buffer.getReadPointer (ch), numSamples);
 
     clock += numSamples;
+}
+
+/** Where the host says it is: the position in samples if it gives one, or
+    worked out from the seconds if that is all it gives. */
+scan::Transport LaVoixProcessor::readTransport() const noexcept
+{
+    scan::Transport transport;
+
+    if (auto* head = getPlayHead())
+    {
+        if (const auto position = head->getPosition())
+        {
+            transport.playing = position->getIsPlaying();
+
+            if (const auto samples = position->getTimeInSamples())
+            {
+                transport.hasPosition = true;
+                transport.position = (std::int64_t) *samples;
+            }
+            else if (const auto seconds = position->getTimeInSeconds())
+            {
+                if (std::isfinite (*seconds))
+                {
+                    transport.hasPosition = true;
+                    transport.position = (std::int64_t) std::llround (*seconds * getSampleRate());
+                }
+            }
+        }
+    }
+
+    return transport;
 }
 
 void LaVoixProcessor::applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain, float target) noexcept
@@ -328,6 +377,8 @@ void LaVoixProcessor::timerCallback()
         copyHeardScale();
 
     lockSeen.store (locked);
+
+    scanEngine.tick();
 }
 
 //==============================================================================
@@ -441,8 +492,18 @@ void LaVoixProcessor::setBreathSensitivity (float percent)
 
 void LaVoixProcessor::setMode (Mode newMode)
 {
+    scanEngine.setScanMode (newMode == Mode::scan);
+
     // Saved with the project without being a parameter: the host is told.
     if (mode.exchange ((int) newMode) != (int) newMode)
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+void LaVoixProcessor::setStripSeconds (double seconds)
+{
+    const double wanted = juce::jlimit (minStripSeconds, maxStripSeconds, seconds);
+
+    if (! juce::exactlyEqual (stripSeconds.exchange (wanted), wanted))
         updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
@@ -480,6 +541,11 @@ void LaVoixProcessor::getStateInformation (juce::MemoryBlock& destData)
     tree.setProperty (selectedCleanerProperty, getSelectedCleaner(), nullptr);
     tree.setProperty (presetProperty, juce::String::fromUTF8 (presets::all()[(size_t) getPresetIndex()].name), nullptr);
     tree.setProperty (modeProperty, getMode() == Mode::scan ? scanModeName : liveModeName, nullptr);
+    tree.setProperty (stripSecondsProperty, getStripSeconds(), nullptr);
+
+    // The scan goes with the project: no sound, what was found in it.
+    // Whether Scanner is pressed, and what the last render was made of, do not.
+    tree.setProperty (scanProperty, scanEngine.getScan()->toText(), nullptr);
 
     if (const auto xml = tree.createXml())
         copyXmlToBinary (*xml, destData);
@@ -533,6 +599,26 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
     // The mode, by its name too: a project saved before there were modes, or
     // one that names a mode this version does not know, opens in Live.
     mode.store ((int) (tree.getProperty (modeProperty).toString() == scanModeName ? Mode::scan : Mode::live));
+    scanEngine.setScanMode (getMode() == Mode::scan);
+
+    const auto savedStrip = tree.getProperty (stripSecondsProperty).toString();
+    stripSeconds.store (isReadableNumber (savedStrip) ? juce::jlimit (minStripSeconds, maxStripSeconds, savedStrip.getDoubleValue())
+                                                      : defaultStripSeconds);
+
+    // The project's scan takes the place of whatever was scanned, and
+    // Scanner is released. A scan that cannot be read - cut short, damaged,
+    // written by a later version - is no scan: the rest of the project
+    // opens all the same.
+    scan::Scan savedScan;
+    const auto savedScanText = tree.getProperty (scanProperty).toString();
+
+    if (savedScanText.isNotEmpty() && ! scan::Scan::fromText (savedScanText, savedScan))
+        savedScan = {};
+
+    scanEngine.setScan (std::move (savedScan));
+
+    // The engine keeps the scan from here on: the settings need no copy of it.
+    tree.removeProperty (scanProperty, nullptr);
 
     // A setting that cannot be read (a project edited by hand, a damaged
     // file) goes back to its default instead of to zero.

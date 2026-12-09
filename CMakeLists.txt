@@ -62,6 +62,7 @@ target_sources(LaVoix PRIVATE
     src/params/ParameterLayout.cpp
     src/presets/Presets.cpp
     src/scan/Capture.cpp
+    src/scan/Engine.cpp
     src/scan/Fingerprint.cpp
     src/scan/Recognizer.cpp
     src/scan/Scan.cpp

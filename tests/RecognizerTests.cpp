@@ -32,19 +32,6 @@ std::vector<Play> whole (const juce::AudioBuffer<float>& song)
     return { { 0, song.getNumSamples() } };
 }
 
-/** The song `samples` later (earlier if negative); silence where nothing comes from. */
-juce::AudioBuffer<float> moved (const juce::AudioBuffer<float>& song, int samples)
-{
-    juce::AudioBuffer<float> result (1, song.getNumSamples());
-    result.clear();
-
-    for (int i = 0; i < song.getNumSamples(); ++i)
-        if (i - samples >= 0 && i - samples < song.getNumSamples())
-            result.setSample (0, i, song.getSample (0, i - samples));
-
-    return result;
-}
-
 juce::AudioBuffer<float> louder (const juce::AudioBuffer<float>& song, float decibels)
 {
     juce::AudioBuffer<float> result;

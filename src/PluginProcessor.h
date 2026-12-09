@@ -4,6 +4,7 @@
 #include "dsp/LevelMeter.h"
 #include "dsp/SignalPath.h"
 #include "dsp/Timeline.h"
+#include "scan/Engine.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -125,6 +126,18 @@ public:
     Mode getMode() const noexcept { return mode.load() == (int) Mode::scan ? Mode::scan : Mode::live; }
     void setMode (Mode newMode);
 
+    /** The Scan mode's own: what it has scanned, whether it is scanning,
+        what it makes of what the host plays. */
+    scan::Engine& getScanEngine() noexcept { return scanEngine; }
+
+    /** How many seconds of the song the strip of the take shows across the
+        window (2.5 to 2560). Saved with the project, not automatable. */
+    static constexpr double defaultStripSeconds = 10.0;
+    static constexpr double minStripSeconds = 2.5;
+    static constexpr double maxStripSeconds = 2560.0;
+    double getStripSeconds() const noexcept { return stripSeconds.load(); }
+    void setStripSeconds (double seconds);
+
     //==========================================================================
     /** Message thread. Gives the plugin the style of a preset (its rank in
         presets::all()): the ten effects in full and the character of the
@@ -162,6 +175,7 @@ private:
 
     void timerCallback() override;
     void process (juce::AudioBuffer<float>& buffer, bool bypassed) noexcept;
+    scan::Transport readTransport() const noexcept;
     void applyGain (juce::AudioBuffer<float>& buffer, int numChannels, SmoothedGain& gain, float target) noexcept;
     void copyHeardScale();
     void setPlainValue (const char* parameterID, float value);
@@ -179,6 +193,7 @@ private:
     std::atomic<int> selectedCleaner { 0 };
     std::atomic<int> presetIndex { 0 };
     std::atomic<int> mode { (int) Mode::live };
+    std::atomic<double> stripSeconds { defaultStripSeconds };
 
     std::atomic<float>* inGainDb = nullptr;
     std::atomic<float>* outGainDb = nullptr;
@@ -193,6 +208,7 @@ private:
     LatePeak inputPeakThen;
 
     SignalPath signalPath;
+    scan::Engine scanEngine;
 
     // The settings the audio thread reads at every block, looked up once.
     struct VoiceValues

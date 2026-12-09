@@ -27,6 +27,7 @@ add_executable(lavoix_tests
     ProcessorTests.cpp
     RecognizerTests.cpp
     ScalesTests.cpp
+    ScanModeTests.cpp
     ScanTests.cpp
     SupportTests.cpp
     TimelineTests.cpp
