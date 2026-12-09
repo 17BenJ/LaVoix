@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BreathJudge.h"
+#include "Findings.h"
 #include "VoiceAnalyzer.h"
 
 #include <array>
@@ -62,6 +63,14 @@ public:
     /** The judge at work, with what it has learnt. */
     const BreathJudge& getJudge() const noexcept { return judge; }
 
+    /** Whoever wants to be told of each step as hear() hands it to the
+        judge; nullptr: nobody. Not while hear() runs. */
+    void setFindings (CleanerFindings* newFindings) noexcept { findings = newFindings; }
+
+    /** How long after an instant everything has been told that a judge
+        needs to decide about it. */
+    int getFindingsDelaySamples() const noexcept;
+
 private:
     /** Second-order filter keeping what lies above its frequency. */
     struct HighPass
@@ -95,6 +104,7 @@ private:
     double energySum = 0.0, sibilanceSum = 0.0;
     std::int64_t heard = 0; // samples since reset()
     BreathJudge judge;
+    CleanerFindings* findings = nullptr;
 
     // Applying
     float depth = 0.4f, depthStep = 1.0f;

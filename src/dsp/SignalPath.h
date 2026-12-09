@@ -114,6 +114,31 @@ public:
     /** See PitchShifter::getLateGrainCount(): must stay at 0. */
     int getLateGrainCount() const noexcept { return lateGrains.load (std::memory_order_relaxed); }
 
+    //==========================================================================
+    // For whoever keeps what the cleaners find: the Scan mode.
+
+    /** Who the three cleaners tell what they find, from process(), whatever
+        their switches say; nullptr: nobody. Telling changes nothing to the
+        sound. Not while process() runs. */
+    void setFindings (CleanerFindings* findings) noexcept;
+
+    /** The length of a step of the breath control, and how often the
+        anti-pop tells a pop's strength, in samples. */
+    int getBreathStepSamples() const noexcept { return breaths.getStepSamples(); }
+    int getPopInterval() const noexcept { return antiPop.getPopInterval(); }
+
+    /** How long after an instant everything the cleaners have to say about
+        it has been said. */
+    int getFindingsDelaySamples() const noexcept;
+
+    /** Where the hiss of this voice lies, as far as the analysis knows.
+        Audio thread. */
+    float getSibilantFrequencyHz() const noexcept { return analyzer.getSibilantFrequencyHz(); }
+
+    /** Input time: samples taken in since prepare() or reset(), which is
+        what the cleaners' findings are dated with. Audio thread. */
+    std::int64_t getInputTime() const noexcept { return clock; }
+
 private:
     static constexpr double tuneFadeSeconds = 0.02;
 

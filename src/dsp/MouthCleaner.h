@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Ahead.h"
+#include "Findings.h"
 #include "VoiceAnalyzer.h"
 
 #include <array>
@@ -60,6 +61,15 @@ public:
     /** True while a click is being erased. */
     bool isErasing() const noexcept { return erasing; }
 
+    /** Whoever wants to be told of every spike that a Sensibilité high
+        enough takes for a click; nullptr: nobody. With somebody to tell,
+        every spike is measured, whatever Sensibilité is - what is erased
+        stays the same. Not while hear() runs. */
+    void setFindings (CleanerFindings* newFindings) noexcept { findings = newFindings; }
+
+    /** How long after an instant every spike that holds it has been told. */
+    int getFindingsDelaySamples() const noexcept;
+
 private:
     /** Second-order filter keeping what lies above its frequency. */
     struct HighPass
@@ -81,15 +91,29 @@ private:
         float s1 = 0.0f, s2 = 0.0f;
     };
 
+    /** A spike that some Sensibilité takes for a click, and what it is
+        measured by. */
+    struct Spike
+    {
+        std::int64_t first = 0, last = 0; // the slots it lasts
+        float ratio = 0.0f;               // how far above its surroundings it stands
+        bool sung = false;                // the voice is still there right after it
+        std::int64_t sinceVoice = 0;      // samples from the voice last heard before it to its top
+    };
+
     float slotAt (std::int64_t index) const noexcept;
     int slotsIn (double seconds) const noexcept;
-    void examine (std::int64_t slot, float sensitivityThen, const VoiceAnalyzer& analyzer) noexcept;
+    int longestSpikeAt (float sensitivityThen) const noexcept;
+    bool measure (std::int64_t slot, const VoiceAnalyzer& analyzer, Spike& spike) const noexcept;
+    bool takesForClick (const Spike& spike, float sensitivityThen) const noexcept;
+    float leastSensitivityFor (const Spike& spike) const noexcept;
     void erase (Ahead& where, std::int64_t firstSlot, std::int64_t lastSlot, float amount) noexcept;
 
     double sampleRate = 48000.0;
     int foresight = 0, delaySamples = 0;
     Settings settings;
     float sensitivity = 0.5f; // of the sound heard now
+    CleanerFindings* findings = nullptr;
 
     // Listening: the peaks of the high part, a few thousand a second
     HighPass highPass;

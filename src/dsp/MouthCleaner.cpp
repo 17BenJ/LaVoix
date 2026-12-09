@@ -209,38 +209,69 @@ void MouthCleaner::hear (float monoSample, const VoiceAnalyzer& analyzer) noexce
 
     // A spike is judged with the Sensibilité of the moment it was heard,
     // not with that of now: an automation then acts where it was drawn.
-    if (slot >= 0)
-        if (const float then = slotSensitivities[(size_t) (slot & (slotMemory - 1))]; then > 0.0f)
-            examine (slot, then, analyzer);
+    // With somebody to tell, it is looked at whatever Sensibilité was.
+    if (slot < 0)
+        return;
+
+    const float then = slotSensitivities[(size_t) (slot & (slotMemory - 1))];
+
+    if (! (then > 0.0f) && findings == nullptr)
+        return;
+
+    Spike spike;
+
+    if (! measure (slot, analyzer, spike))
+        return;
+
+    const float amount = juce::jmin (deepestCut, spike.ratio * spike.ratio / (spike.ratio * spike.ratio + 1.0f));
+
+    if (findings != nullptr)
+        if (const float least = leastSensitivityFor (spike); least <= 1.0f)
+            findings->mouthSpike (spike.first * slotLength - beforeSamples,
+                                  (spike.last + 1) * slotLength - 1 + afterSamples,
+                                  amount, least, spike.sung);
+
+    // A click. Under a sung note, only the high part goes.
+    if (takesForClick (spike, then))
+        erase (spike.sung ? highOnly : everything, spike.first, spike.last, amount);
 }
 
-void MouthCleaner::examine (std::int64_t slot, float sensitivityThen, const VoiceAnalyzer& analyzer) noexcept
+/** How many slots the longest spike taken for a click lasts. */
+int MouthCleaner::longestSpikeAt (float sensitivityThen) const noexcept
+{
+    return slotsIn (shortestLimitSeconds + sensitivityThen * (longestLimitSeconds - shortestLimitSeconds));
+}
+
+/** Whether what tops at `slot` is a spike that could be a click, at the
+    widest limits there are: those of Sensibilité all the way up. What a
+    lower Sensibilité makes of it is takesForClick()'s business. */
+bool MouthCleaner::measure (std::int64_t slot, const VoiceAnalyzer& analyzer, Spike& spike) const noexcept
 {
     const float top = slotAt (slot);
 
     if (top < quietestSpike)
-        return;
+        return false;
 
     // The highest point of its surroundings?
     for (int i = 1; i <= localSlots; ++i)
         if (slotAt (slot - i) >= top || slotAt (slot + i) > top)
-            return;
+            return false;
 
     // How long does it last? Too long, and it is a sound, not a click.
-    const int limit = slotsIn (shortestLimitSeconds + sensitivityThen * (longestLimitSeconds - shortestLimitSeconds));
+    const int limit = longestSpikeAt (1.0f);
     const float foot = extentShare * top;
     std::int64_t first = slot, last = slot;
 
     while (slotAt (first - 1) > foot)
         if (slot - --first >= limit || slotAt (first) > top)
-            return;
+            return false;
 
     while (slotAt (last + 1) > foot)
         if (++last - slot >= limit || slotAt (last) > top)
-            return;
+            return false;
 
     if (last - first + 1 > limit)
-        return;
+        return false;
 
     // Does it stand out from what comes before and after? Peaks are compared
     // with peaks: in the high part of a vowel every cycle of the voice is a
@@ -252,8 +283,8 @@ void MouthCleaner::examine (std::int64_t slot, float sensitivityThen, const Voic
 
     const float ratio = top / juce::jmax (around, 1.0e-12f);
 
-    if (ratio < strictestRatio + sensitivityThen * (loosestRatio - strictestRatio))
-        return;
+    if (ratio < strictestRatio + 1.0f * (loosestRatio - strictestRatio))
+        return false;
 
     // Two more like it close by: slow, uneven cycles of a creaky voice.
     int alike = 0;
@@ -276,7 +307,7 @@ void MouthCleaner::examine (std::int64_t slot, float sensitivityThen, const Voic
     }
 
     if (alike >= 2)
-        return;
+        return false;
 
     // A note that starts right after it: the consonant that begins a word,
     // or a syllable - the voice was quieter, if only for a moment, before it.
@@ -298,7 +329,7 @@ void MouthCleaner::examine (std::int64_t slot, float sensitivityThen, const Voic
         const auto frame = analyzer.getFrameAt (topTime + after);
 
         if (frame.voiced && frame.levelDb >= levelBefore + noteStartsDb)
-            return;
+            return false;
     }
 
     // Is the voice still there right after it?
@@ -307,14 +338,64 @@ void MouthCleaner::examine (std::int64_t slot, float sensitivityThen, const Voic
     for (int after = 0; after <= frameAround && ! sung; after += frameStep)
         sung = analyzer.getFrameAt (topTime + after).voiced;
 
+    spike.first = first;
+    spike.last = last;
+    spike.ratio = ratio;
+    spike.sung = sung;
+    spike.sinceVoice = topTime - voiceBefore;
+    return true;
+}
+
+/** Whether a spike is a click for this Sensibilité: short enough, far
+    enough above its surroundings, and not the consonant that ends a word.
+    The higher Sensibilité is, the more is taken. */
+bool MouthCleaner::takesForClick (const Spike& spike, float sensitivityThen) const noexcept
+{
+    if (! (sensitivityThen > 0.0f))
+        return false;
+
+    if (spike.last - spike.first + 1 > longestSpikeAt (sensitivityThen))
+        return false;
+
+    if (spike.ratio < strictestRatio + sensitivityThen * (loosestRatio - strictestRatio))
+        return false;
+
     // The voice has just stopped: the consonant that ends a word.
     const double wordEnd = wordEndLongestSeconds + sensitivityThen * (wordEndShortestSeconds - wordEndLongestSeconds);
 
-    if (! sung && (double) (topTime - voiceBefore) <= wordEnd * sampleRate)
-        return;
+    if (! spike.sung && (double) spike.sinceVoice <= wordEnd * sampleRate)
+        return false;
 
-    // A click. Under a sung note, only the high part goes.
-    erase (sung ? highOnly : everything, first, last, juce::jmin (deepestCut, ratio * ratio / (ratio * ratio + 1.0f)));
+    return true;
+}
+
+/** The lowest Sensibilité that takes a spike for a click, to a thousandth;
+    more than 1 if none does. */
+float MouthCleaner::leastSensitivityFor (const Spike& spike) const noexcept
+{
+    if (! takesForClick (spike, 1.0f))
+        return 2.0f;
+
+    float low = 0.0f, high = 1.0f; // not taken at `low`, taken at `high`
+
+    for (int i = 0; i < 10; ++i)
+    {
+        const float middle = 0.5f * (low + high);
+
+        if (takesForClick (spike, middle))
+            high = middle;
+        else
+            low = middle;
+    }
+
+    return high;
+}
+
+int MouthCleaner::getFindingsDelaySamples() const noexcept
+{
+    // A spike is told of `hindsight` after its top, and may have begun as
+    // long before it as the longest there is.
+    return (hindsight + longestSpikeAt (1.0f) + 2) * slotLength + beforeSamples + edgeSamples;
 }
 
 void MouthCleaner::erase (Ahead& where, std::int64_t firstSlot, std::int64_t lastSlot, float amount) noexcept

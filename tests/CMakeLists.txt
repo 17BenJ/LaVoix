@@ -13,6 +13,7 @@ add_executable(lavoix_tests
     DeEsserTests.cpp
     EditorTests.cpp
     ExtraVoicesTests.cpp
+    FindingsTests.cpp
     FingerprintTests.cpp
     FormantTests.cpp
     KeyDetectorTests.cpp

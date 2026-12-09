@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Ahead.h"
+#include "Findings.h"
 #include "VoiceAnalyzer.h"
 
 #include <array>
@@ -45,6 +46,16 @@ public:
     /** The cut being applied below the pop, in dB (0 or more). */
     float getReductionDb() const noexcept;
 
+    /** Whoever wants to be told how strong a pop is while it goes by;
+        nullptr: nobody. Not while hear() runs. */
+    void setFindings (CleanerFindings* newFindings) noexcept { findings = newFindings; }
+
+    /** A pop's strength is told every so many samples (a millisecond). */
+    int getPopInterval() const noexcept { return popInterval; }
+
+    /** How long after an instant its strength has been told. */
+    int getFindingsDelaySamples() const noexcept { return seenLate + popInterval; }
+
 private:
     /** Second-order low-pass, steady however low it is tuned. */
     struct LowPass
@@ -88,6 +99,8 @@ private:
     Ahead strengths;
     int seenLate = 0; // how long after an instant its strength is known
     int lead = 0;     // how long before a burst the cut must be in place
+    int popInterval = 48;
+    CleanerFindings* findings = nullptr;
 
     // Applying
     float heldStrength = 0.0f;

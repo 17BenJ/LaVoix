@@ -74,6 +74,7 @@ void AntiPop::prepare (double newSampleRate, int, int foresightSamples)
     seenLate = juce::jmin (foresight, samplesIn (seenLateSeconds, sampleRate));
     lead = juce::jmin (foresight - seenLate, samplesIn (leadSeconds, sampleRate));
     strengths.prepare (foresight + 1);
+    popInterval = samplesIn (0.001, sampleRate);
 
     fastCoefficient = 1.0f - (float) std::exp (-1.0 / (fastSeconds * sampleRate));
     slowCoefficient = 1.0f - (float) std::exp (-1.0 / (slowSeconds * sampleRate));
@@ -201,7 +202,11 @@ void AntiPop::hear (float monoSample, const VoiceAnalyzer&) noexcept
                              * between (toDb (deepEnergy / juce::jmax (recentEnergy, 1.0e-30f)), shareLowDb, shareFullDb)
                              * between (toDb (deepEnergy / burstPeak), endLowDb, endFullDb);
 
-        strengths.raise (strengths.getNow() - seenLate, strength);
+        const std::int64_t time = strengths.getNow() - seenLate;
+        strengths.raise (time, strength);
+
+        if (findings != nullptr && strength > 0.0f && time >= 0 && time % popInterval == 0)
+            findings->popStrength (time, strength);
     }
 }
 

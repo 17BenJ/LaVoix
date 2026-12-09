@@ -123,11 +123,24 @@ void BreathControl::hear (float monoSample, const VoiceAnalyzer& analyzer) noexc
     inStep = 0;
     energySum = sibilanceSum = 0.0;
 
-    // Sung: what has a pitch. The analysis knows a little after the fact.
+    // Sung: what has a pitch. The analysis knows a little after the fact;
+    // that is when a step is told of, with all that the judge is handed.
     judge.push (energy, sibilance, [this, &analyzer] (std::int64_t step)
     {
-        return analyzer.getFrameAt (step * stepLength + stepLength / 2).pitched;
+        const bool pitched = analyzer.getFrameAt (step * stepLength + stepLength / 2).pitched;
+
+        if (findings != nullptr)
+            findings->breathStep (step, judge.getEnergy (step), judge.getSibilance (step), pitched);
+
+        return pitched;
     });
+}
+
+int BreathControl::getFindingsDelaySamples() const noexcept
+{
+    // A step is decided once those that follow it have been handed in, and
+    // each of those is told of a little after it was heard.
+    return (judge.getDecisionDelaySteps() + judge.getSortDelaySteps() + 2) * stepLength;
 }
 
 //==============================================================================

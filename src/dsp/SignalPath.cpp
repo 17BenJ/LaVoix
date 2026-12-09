@@ -169,6 +169,18 @@ void SignalPath::reset() noexcept
     targetNote.store (-1.0f, std::memory_order_relaxed);
 }
 
+void SignalPath::setFindings (CleanerFindings* findings) noexcept
+{
+    antiPop.setFindings (findings);
+    mouth.setFindings (findings);
+    breaths.setFindings (findings);
+}
+
+int SignalPath::getFindingsDelaySamples() const noexcept
+{
+    return juce::jmax (antiPop.getFindingsDelaySamples(), mouth.getFindingsDelaySamples(), breaths.getFindingsDelaySamples());
+}
+
 void SignalPath::restartListening() noexcept
 {
     // The audio thread owns the detector and empties it at its next block;
