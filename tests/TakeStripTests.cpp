@@ -343,6 +343,65 @@ TEST_CASE ("chaque bruit a sa marque, à sa place", "[strip]")
     CHECK (again.strip.getHintText().isEmpty());
 }
 
+TEST_CASE ("la bande dessine le contour de la prise : haut où ça chante, plat dans les silences", "[strip]")
+{
+    Stage stage;
+    Window window (stage.processor);
+
+    // Nothing scanned, nothing to draw.
+    window.strip.refresh();
+    CHECK (window.strip.getContourAt (window.xOf (3.0)) == Approx (0.0f));
+
+    stage.scanTheTake();
+    window.strip.refresh();
+    REQUIRE (window.strip.getViewSeconds() == Approx (10.0));
+
+    const double inThePhrase = 3.0, inTheNote = Take::noteAt + 0.2, inTheBreath = Take::breathAt + 0.2, inAPause = 6.5;
+    const float sung = window.strip.getContourAt (window.xOf (inThePhrase));
+    const float held = window.strip.getContourAt (window.xOf (inTheNote));
+    const float breathed = window.strip.getContourAt (window.xOf (inTheBreath));
+    const float silent = window.strip.getContourAt (window.xOf (inAPause));
+
+    CHECK (sung > 0.5f);
+    CHECK (sung <= 1.0f);
+    CHECK (held > 0.5f);
+    CHECK (silent < 0.1f);
+    CHECK (breathed > silent);
+    CHECK (breathed < sung);
+
+    // Beyond the lane and beyond the scan there is nothing.
+    CHECK (window.strip.getContourAt (-5.0f) == Approx (0.0f));
+    CHECK (window.strip.getContourAt ((float) window.lane.getWidth() + 5.0f) == Approx (0.0f));
+
+    // It is on the picture: where the take sings, the lane is not what it is in a pause.
+    const auto drawnRowsBetween = [&window] (double one, double other)
+    {
+        const auto picture = window.strip.createComponentSnapshot (window.lane.getBounds(), false, 1.0f);
+        const int first = juce::roundToInt (window.xOf (one)), second = juce::roundToInt (window.xOf (other));
+        int rows = 0;
+
+        for (int y = 0; y < picture.getHeight(); ++y)
+            rows += picture.getPixelAt (first, y) != picture.getPixelAt (second, y) ? 1 : 0;
+
+        return rows;
+    };
+
+    CHECK (drawnRowsBetween (inThePhrase, inAPause) >= 12);
+
+    // Closer: the contour is the take's, wherever the view puts it.
+    window.press (window.zoomIn);
+    REQUIRE (window.strip.getViewSeconds() == Approx (5.0));
+    window.strip.scrollBy (inThePhrase - 1.0 - window.strip.getViewStartSeconds());
+    REQUIRE (window.strip.getViewStartSeconds() == Approx (inThePhrase - 1.0));
+    CHECK (window.strip.getContourAt (window.xOf (inThePhrase)) == Approx (sung).margin (0.1));
+    CHECK (window.strip.getContourAt (window.xOf (inAPause)) < 0.1f);
+
+    // Effacer: nothing left.
+    stage.engine().erase();
+    window.strip.refresh();
+    CHECK (window.strip.getContourAt (window.xOf (inThePhrase)) == Approx (0.0f));
+}
+
 TEST_CASE ("les marques suivent les réglages", "[strip]")
 {
     Stage stage;

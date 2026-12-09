@@ -22,6 +22,10 @@ constexpr int legendWidth = 250; // at the right of the summary: what the three 
 constexpr float lineReach = 4.0f;  // how far from a line its tooltip still shows, in pixels
 constexpr float fullFromDb = 1.0f; // a mark is full when its module takes this much off it
 
+// The take's contour: no height under the floor, full height `range` above it.
+constexpr float contourFloorDb = -66.0f, contourRangeDb = 60.0f;
+constexpr float contourMargin = 4.0f; // kept free above and below the tallest contour
+
 bool same (double a, double b) noexcept
 {
     return juce::exactlyEqual (a, b);
@@ -372,6 +376,69 @@ juce::String TakeStrip::describeAt (float x) const
     return {};
 }
 
+/** The loudest 10 ms under each column of the lane, as a height: nothing
+    under -66 dB, all of it from -6 dB. Decibels, not amplitude, so that a
+    soft word still stands out of a pause. */
+const std::vector<float>& TakeStrip::contourInView() const
+{
+    const int width = lane.getWidth();
+
+    if (contourOf == shown.scan && (int) contour.size() == width
+        && juce::exactlyEqual (contourStart, viewStart) && juce::exactlyEqual (contourSeconds, viewSeconds))
+        return contour;
+
+    contourOf = shown.scan;
+    contourStart = viewStart;
+    contourSeconds = viewSeconds;
+    contour.assign ((size_t) juce::jmax (0, width), 0.0f);
+
+    if (shown.scan == nullptr || shown.scan->isEmpty() || width <= 0 || viewSeconds <= 0.0)
+        return contour;
+
+    const double cell = (double) shown.scan->getCellSamples() / shown.scan->getSampleRate();
+    const double column = viewSeconds / (double) width;
+
+    for (const auto& passage : shown.scan->getPassages())
+    {
+        const auto numCells = (std::int64_t) passage.cells.size();
+        const double from = (double) passage.firstCell * cell, to = from + (double) numCells * cell;
+
+        if (numCells == 0 || to <= viewStart || from >= viewStart + viewSeconds)
+            continue;
+
+        const int first = juce::jlimit (0, width - 1, (int) std::floor ((from - viewStart) / column));
+        const int last = juce::jlimit (0, width - 1, (int) std::ceil ((to - viewStart) / column) - 1);
+
+        for (int x = first; x <= last; ++x)
+        {
+            const double columnFrom = viewStart + (double) x * column - from;
+            const auto firstCell = juce::jmax ((std::int64_t) 0, (std::int64_t) std::floor (columnFrom / cell));
+            const auto lastCell = juce::jmin (numCells - 1, (std::int64_t) std::ceil ((columnFrom + column) / cell) - 1);
+            std::uint8_t loudest = 0;
+
+            for (auto i = firstCell; i <= lastCell; ++i)
+                loudest = juce::jmax (loudest, passage.cells[(size_t) i].level);
+
+            if (loudest > 0)
+            {
+                scan::Cell heard;
+                heard.level = loudest;
+                contour[(size_t) x] = juce::jmax (contour[(size_t) x],
+                                                  juce::jlimit (0.0f, 1.0f, (scan::levelDbOf (heard) - contourFloorDb) / contourRangeDb));
+            }
+        }
+    }
+
+    return contour;
+}
+
+float TakeStrip::getContourAt (float x) const
+{
+    const auto& heights = contourInView();
+    const int column = (int) std::floor (x);
+    return column >= 0 && column < (int) heights.size() ? heights[(size_t) column] : 0.0f;
+}
+
 float TakeStrip::getPlayheadX() const
 {
     if (shown.playSeconds < 0.0)
@@ -651,9 +718,39 @@ void TakeStrip::paint (juce::Graphics& g)
 
                 g.setColour (theme::text.withAlpha (0.06f));
                 g.fillRect (area);
-                g.setColour (theme::textDim.withAlpha (0.7f));
+                g.setColour (theme::textDim.withAlpha (0.4f));
                 g.drawRect (area, 1.0f);
             }
+
+            // The take itself: tall where it sings, flat in its pauses -
+            // orange where it was not recognised.
+            const auto& heights = contourInView();
+            const float middle = 0.5f * (top + bottom), reach = 0.5f * (bottom - top) - contourMargin;
+            std::vector<char> notRecognised (heights.size(), 0);
+
+            for (const auto& span : shown.changed)
+            {
+                const int from = juce::jmax (0, (int) std::floor (xOf (span.first)));
+                const int to = juce::jmin ((int) heights.size(), (int) std::ceil (xOf (span.second)));
+
+                for (int x = from; x < to; ++x)
+                    notRecognised[(size_t) x] = 1;
+            }
+
+            juce::RectangleList<float> recognised, changedOnes;
+
+            for (size_t x = 0; x < heights.size(); ++x)
+                if (heights[x] > 0.0f)
+                {
+                    const float half = juce::jmax (0.5f, heights[x] * reach);
+                    (notRecognised[x] != 0 ? changedOnes : recognised)
+                        .addWithoutMerging ({ left + (float) x, middle - half, 1.0f, 2.0f * half });
+                }
+
+            g.setColour (theme::textDim.withAlpha (0.55f));
+            g.fillRectList (recognised);
+            g.setColour (theme::warning.withAlpha (0.75f));
+            g.fillRectList (changedOnes);
         }
 
         // What is being scanned.

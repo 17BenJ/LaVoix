@@ -55,6 +55,10 @@ public:
     double getViewStartSeconds() const noexcept { return viewStart; }
     double getViewSeconds() const noexcept { return viewSeconds; }
 
+    /** How high the take's contour is drawn at this place of the lane: 0
+        where nothing was scanned or nothing is heard, 1 for the loudest. */
+    float getContourAt (float x) const;
+
     /** Where the playhead is drawn in the lane; -1 when it is out of sight. */
     float getPlayheadX() const;
 
@@ -106,6 +110,7 @@ private:
     float xOf (double seconds) const noexcept;
     bool isFull (const scan::Mark& mark) const noexcept;
     template <typename Each> void eachMarkInView (Each&& each) const;
+    const std::vector<float>& contourInView() const;
 
     LaVoixProcessor& owner;
 
@@ -121,6 +126,12 @@ private:
 
     juce::String statusText, summaryText, hintText;
     juce::Colour statusColour;
+
+    // The contour of what is on show, a height per column of the lane: made
+    // again only when the scan, the view or the lane's width changes.
+    mutable std::vector<float> contour;
+    mutable std::shared_ptr<const scan::Scan> contourOf;
+    mutable double contourStart = 0.0, contourSeconds = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TakeStrip)
 };
