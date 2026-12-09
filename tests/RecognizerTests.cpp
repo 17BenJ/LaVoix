@@ -337,12 +337,103 @@ TEST_CASE ("une boucle : reconnue des deux côtés du saut", "[recognizer]")
     CHECK (heard.changed == 0);
     CHECK (heard.outside == 0);
 
-    // Each pass: from the first whole cell to the one whose ten end at the loop point.
-    CHECK (heard.recognised == 3 * 190);
-    REQUIRE (heard.cells.size() == 3 * 190);
+    // Each pass: every whole cell has its verdict, from the first to the
+    // one that ends at the loop point.
+    CHECK (heard.recognised == 3 * 199);
+    REQUIRE (heard.cells.size() == 3 * 199);
     CHECK (heard.cells[0].first == 601);
-    CHECK (heard.cells[189].first == 790);
-    CHECK (heard.cells[190].first == 601);
+    CHECK (heard.cells[198].first == 799);
+    CHECK (heard.cells[199].first == 601);
+}
+
+TEST_CASE ("à la fin d'une lecture, les dernières cellules sont jugées avec ce qu'elles ont eu", "[recognizer]")
+{
+    const auto take = makeTake();
+    const auto scanned = fingerprintOnly (take.sound, 0, take.sound.getNumSamples());
+
+    scan::Fingerprinter fingerprinter;
+    fingerprinter.prepare (sampleRate);
+    scan::Recognizer recognizer;
+    recognizer.prepare (sampleRate);
+
+    // Nothing heard: nothing waits.
+    scan::Recognizer::Judged last[scan::Recognizer::lookAheadCells];
+    CHECK (recognizer.finish (last) == 0);
+
+    std::vector<std::pair<std::int64_t, scan::Verdict>> cells;
+    const float* channel[1] = { take.sound.getReadPointer (0, (int) at (6.0)) };
+
+    fingerprinter.push (channel, 1, (int) at (2.0), at (6.0), [&] (std::int64_t subCell)
+    {
+        const auto judged = recognizer.push (fingerprinter, subCell, scanned);
+
+        if (judged.verdict != scan::Verdict::none)
+            cells.emplace_back (judged.cell, judged.verdict);
+    });
+
+    // As before: up to the cell whose ten end with the reading.
+    REQUIRE (cells.size() == 190);
+    CHECK (cells.back().first == 790);
+
+    // The nine that were waiting for followers, in order, and only once.
+    const int count = recognizer.finish (last);
+    REQUIRE (count == 9);
+
+    for (int i = 0; i < count; ++i)
+    {
+        CHECK (last[i].cell == 791 + i);
+        CHECK (last[i].verdict == scan::Verdict::recognised);
+    }
+
+    CHECK (recognizer.finish (last) == 0);
+}
+
+TEST_CASE ("une fin de lecture qui ne colle plus n'est pas reconnue", "[recognizer]")
+{
+    const auto take = makeTake();
+    const auto scanned = fingerprintOnly (take.sound, 0, take.sound.getNumSamples());
+
+    // The held note, but for its last 50 ms before the reading ends: another one, quieter.
+    juce::AudioBuffer<float> song;
+    song.makeCopyOf (take.sound);
+    const auto other = heldNote (71.0, 0.2);
+
+    for (int i = 0; i < (int) at (0.05); ++i)
+        song.setSample (0, (int) at (7.95) + i, 0.2f * other.getSample (0, i));
+
+    const auto heard = recognise (scanned, song, { { at (7.0), at (8.0) } });
+    REQUIRE (heard.cells.size() == 99);
+    CHECK (heard.cells.back().first == 799);
+
+    // The five that differ are not recognised - nor are the four before
+    // them: what follows them disagrees.
+    CHECK (count (heard, scan::Verdict::recognised, 791, 800) == 0);
+    CHECK (count (heard, scan::Verdict::changed, 795, 800) == 5);
+    CHECK (count (heard, scan::Verdict::recognised, 701, 786) == 85);
+}
+
+TEST_CASE ("finir une lecture ne demande aucune mémoire", "[recognizer]")
+{
+    const auto take = makeTake();
+    const auto scanned = fingerprintOnly (take.sound, 0, take.sound.getNumSamples());
+
+    scan::Fingerprinter fingerprinter;
+    fingerprinter.prepare (sampleRate);
+    scan::Recognizer recognizer;
+    recognizer.prepare (sampleRate);
+    scan::Recognizer::Judged last[scan::Recognizer::lookAheadCells];
+    const float* channel[1] = { take.sound.getReadPointer (0, (int) at (6.0)) };
+
+    {
+        const AllocationGuard guard;
+        fingerprinter.push (channel, 1, (int) at (1.0), at (6.0), [&] (std::int64_t subCell)
+        {
+            recognizer.push (fingerprinter, subCell, scanned);
+        });
+
+        CHECK (recognizer.finish (last) == 9);
+        CHECK (guard.getCount() == 0);
+    }
 }
 
 TEST_CASE ("un scan fait à une autre fréquence ne reconnaît rien", "[recognizer]")

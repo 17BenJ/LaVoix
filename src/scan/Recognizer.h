@@ -55,6 +55,12 @@ public:
         rate: none, ever. */
     Judged push (const Fingerprinter& heard, std::int64_t subCell, const Scan& scan) noexcept;
 
+    /** The reading ends here - a jump, a stop. The cells that were still
+        waiting for followers are judged with those they had, in order,
+        into `into` (room for lookAheadCells - 1); returns how many. Nothing
+        else changes: reset() or forget() comes next. */
+    int finish (Judged* into) noexcept;
+
     /** Whether the take was found elsewhere than where it was scanned. */
     bool isShiftKnown() const noexcept { return shiftKnown; }
 

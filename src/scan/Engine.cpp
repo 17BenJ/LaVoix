@@ -9,9 +9,12 @@ namespace
 {
 constexpr int verdictsKept = 4096;
 
-// Ticks come twenty times a second: this many without a block, and the
-// host is taken to have stopped calling.
+// Ticks come twenty times a second. The host is taken to have stopped
+// calling after this many without a block - or the time of three of its
+// blocks, when they are that long.
+constexpr double ticksPerSecond = 20.0;
 constexpr int quietTicksForStopped = 6;
+constexpr double quietBlocksForStopped = 3.0;
 } // namespace
 
 Engine::Engine()
@@ -25,6 +28,16 @@ Engine::~Engine() = default;
 bool Engine::isAtThisRate (const Scan& scan) const noexcept
 {
     return std::abs (scan.getSampleRate() - sampleRate.load (std::memory_order_relaxed)) < 1.0e-6;
+}
+
+/** What may still be kept, in samples: thirty minutes, less what the scan holds. */
+std::int64_t Engine::roomFor (const Scan& scan) const noexcept
+{
+    if (! scan.isEmpty() && ! isAtThisRate (scan))
+        return 0;
+
+    const double left = juce::jmax (0.0, maxScanSeconds - scan.getScannedSeconds());
+    return (std::int64_t) std::floor (left * sampleRate.load (std::memory_order_relaxed));
 }
 
 int Engine::toMilliseconds (int samples) const noexcept
@@ -54,11 +67,11 @@ void Engine::prepare (double newSampleRate, const CaptureFormat& format)
     fingerprinter.prepare (newSampleRate);
     recognizer.prepare (newSampleRate);
 
-    captured = 0;
+    captured = unpublished = running = 0;
+    room = roomFor (*handover.latest());
     lastPosition = -1;
     nextPosition = exportPosition = 0;
-    wasPlaying = wasListening = false;
-    wasRealtime = true;
+    wasPlaying = wasListening = wasRendering = false;
 
     playing.store (false);
     unlocated.store (false);
@@ -90,20 +103,40 @@ void Engine::setArmed (bool shouldBeArmed)
     if (! scanMode.load())
         return;
 
-    // What may still be kept: thirty minutes, less what the scan holds now.
+    // A scan made at another sample rate is not replaced behind anybody's
+    // back: it is erased first.
     const auto scan = handover.latest();
-    const double held = isAtThisRate (*scan) ? scan->getScannedSeconds() : 0.0;
-    budget.store ((std::int64_t) std::floor (juce::jmax (0.0, maxScanSeconds - held) * sampleRate.load()));
+
+    if (! scan->isEmpty() && ! isAtThisRate (*scan))
+        return;
 
     full.store (false);
+    forgetDropped();
     armCount.fetch_add (1);
     armed.store (true);
+}
+
+double Engine::getRoomSeconds() const
+{
+    const auto scan = handover.latest();
+
+    if (! scan->isEmpty() && ! isAtThisRate (*scan))
+        return 0.0;
+
+    return juce::jmax (0.0, maxScanSeconds - scan->getScannedSeconds());
+}
+
+void Engine::forgetDropped() noexcept
+{
+    recorder.takeOverflow();
+    dropped.store (false);
 }
 
 void Engine::erase()
 {
     armed.store (false);
     full.store (false);
+    forgetDropped();
 
     // The generation moves on with every other change shut out: a passage
     // on its way either got in before, and goes now, or finds itself outdated.
@@ -125,6 +158,7 @@ void Engine::setScan (Scan loaded)
 {
     armed.store (false);
     full.store (false);
+    forgetDropped();
 
     auto next = std::make_shared<const Scan> (std::move (loaded));
 
@@ -183,10 +217,22 @@ void Engine::publish (const Finished& finished)
     }
 }
 
+void Engine::clearExport() noexcept
+{
+    exportRecognised.store (0, std::memory_order_relaxed);
+    exportChanged.store (0, std::memory_order_relaxed);
+    exportOutside.store (0, std::memory_order_relaxed);
+    exportShiftKnown.store (false, std::memory_order_relaxed);
+    exportShiftSamples.store (0, std::memory_order_relaxed);
+    exportOtherRate.store (false, std::memory_order_relaxed);
+}
+
 /** Whoever changed the scan: what was held against the take was held
-    against another scan. */
+    against another scan, and what the last render said was said of it. */
 void Engine::scanHasChanged()
 {
+    clearExport();
+
     const juce::ScopedLock locked (spansLock);
     Event events[64];
 
@@ -198,6 +244,31 @@ void Engine::scanHasChanged()
 }
 
 //==============================================================================
+/** The audio thread: a verdict has fallen. */
+void Engine::say (Recognizer::Judged judged, Tally& tally) noexcept
+{
+    if (judged.verdict == Verdict::none)
+        return;
+
+    tally.recognised += judged.verdict == Verdict::recognised ? 1 : 0;
+    tally.changed += judged.verdict == Verdict::changed ? 1 : 0;
+    tally.outside += judged.verdict == Verdict::outside ? 1 : 0;
+    lastVerdict.store ((int) judged.verdict, std::memory_order_relaxed);
+
+    Event told {};
+    told.type = Event::Type::cell;
+    told.time = judged.cell;
+    told.flag = (std::uint8_t) judged.verdict;
+    verdicts.push (told);
+}
+
+void Engine::addToExport (const Tally& tally) noexcept
+{
+    exportRecognised.fetch_add (tally.recognised, std::memory_order_relaxed);
+    exportChanged.fetch_add (tally.changed, std::memory_order_relaxed);
+    exportOutside.fetch_add (tally.outside, std::memory_order_relaxed);
+}
+
 void Engine::process (const float* const* channels, int numChannels, int numSamples, std::int64_t inputTime,
                       const Transport& transport, bool realtime, float sibilantHz) noexcept
 {
@@ -205,6 +276,8 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
 
     if (numSamples <= 0)
         return;
+
+    lastBlockSamples.store (numSamples, std::memory_order_relaxed);
 
     const Scan& scan = handover.read();
 
@@ -220,6 +293,11 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
         Event marker {};
         marker.type = Event::Type::reset;
         verdicts.push (marker);
+
+        // What it may still take; of what was kept, only what is being
+        // kept right now can be missing from it.
+        room = roomFor (scan);
+        unpublished = running;
     }
 
     // Where the block lies in the song. A host that says it plays and does
@@ -228,6 +306,41 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
     const bool stuck = wasPlaying && transport.playing && hasPlace && transport.position == lastPosition;
     const bool located = transport.playing && hasPlace && ! stuck;
     const bool inScanMode = scanMode.load (std::memory_order_relaxed);
+    const bool listening = inScanMode && located;
+    const bool jumped = listening && wasListening && transport.position != nextPosition;
+
+    // The reading that was going on ends here: its last cells are judged
+    // with what they had, and counted with the reading they belong to.
+    if (wasListening && (jumped || ! listening))
+    {
+        if (inScanMode)
+        {
+            Recognizer::Judged last[Recognizer::lookAheadCells];
+            const int count = recognizer.finish (last);
+            Tally tally;
+
+            for (int i = 0; i < count; ++i)
+                say (last[i], tally);
+
+            if (wasRendering)
+                addToExport (tally);
+        }
+
+        if (jumped)
+        {
+            // A new reading of the take.
+            recognizer.reset();
+        }
+        else
+        {
+            // The host stopped, or no longer says where it is: whatever
+            // comes next may be something else altogether.
+            fingerprinter.reset();
+            recognizer.forget();
+            shiftKnown.store (false, std::memory_order_relaxed);
+            shiftSamples.store (0, std::memory_order_relaxed);
+        }
+    }
 
     // Scanner
     const auto arms = armCount.load (std::memory_order_relaxed);
@@ -236,11 +349,12 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
     {
         armsSeen = arms;
         captured = 0;
+        unpublished = running;
     }
 
     bool capture = inScanMode && realtime && located && armed.load (std::memory_order_relaxed);
 
-    if (capture && captured + numSamples > budget.load (std::memory_order_relaxed))
+    if (capture && numSamples > room - unpublished)
     {
         // Thirty minutes are scanned: no more.
         capture = false;
@@ -249,70 +363,65 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
     }
 
     if (capture)
+    {
+        // Kept in a row: a jump starts another passage.
+        if (jumped)
+            running = 0;
+
         captured += numSamples;
-    else if (captured > 0 && wasPlaying && ! transport.playing)
-        armed.store (false, std::memory_order_relaxed); // the playback that was scanned has ended
+        unpublished += numSamples;
+        running += numSamples;
+    }
+    else
+    {
+        running = 0;
+
+        if (captured > 0 && wasPlaying && ! transport.playing)
+            armed.store (false, std::memory_order_relaxed); // the playback that was scanned has ended
+    }
 
     recorder.block (inputTime, numSamples, located ? transport.position : 0, capture, sibilantHz,
                     generation.load (std::memory_order_relaxed));
 
-    // A render: its own figures, from its first block on.
-    if (! realtime)
+    // A render made in Scan mode: its own figures, from its first block on.
+    const bool rendering = inScanMode && ! realtime;
+
+    if (rendering)
     {
-        if (wasRealtime || (located && transport.position < exportPosition))
-        {
-            exportRecognised.store (0, std::memory_order_relaxed);
-            exportChanged.store (0, std::memory_order_relaxed);
-            exportOutside.store (0, std::memory_order_relaxed);
-            exportShiftKnown.store (false, std::memory_order_relaxed);
-            exportShiftSamples.store (0, std::memory_order_relaxed);
-        }
+        if (! wasRendering || (located && transport.position < exportPosition))
+            clearExport();
 
         if (located)
             exportPosition = transport.position;
-    }
 
-    const bool listening = inScanMode && located;
+        if (! scan.isEmpty() && ! isAtThisRate (scan))
+        {
+            // Nothing of this scan can be used.
+            exportRenderRate.store (sampleRate.load (std::memory_order_relaxed), std::memory_order_relaxed);
+            exportScanRate.store (scan.getSampleRate(), std::memory_order_relaxed);
+            exportOtherRate.store (true, std::memory_order_relaxed);
+        }
+    }
 
     if (listening)
     {
-        // A jump: a new reading of the take.
-        if (wasListening && transport.position != nextPosition)
-            recognizer.reset();
-
-        int recognised = 0, changed = 0, outside = 0;
+        Tally tally;
 
         fingerprinter.push (channels, numChannels, numSamples, transport.position, [&] (std::int64_t subCell)
         {
             if (subCell % subCellsPerCell == subCellsPerCell - 1 && fingerprinter.hasCellEndingAt (subCell))
                 recorder.cell (subCell / subCellsPerCell, fingerprinter.cellEndingAt (subCell));
 
-            const auto judged = recognizer.push (fingerprinter, subCell, scan);
-
-            if (judged.verdict == Verdict::none)
-                return;
-
-            recognised += judged.verdict == Verdict::recognised ? 1 : 0;
-            changed += judged.verdict == Verdict::changed ? 1 : 0;
-            outside += judged.verdict == Verdict::outside ? 1 : 0;
-            lastVerdict.store ((int) judged.verdict, std::memory_order_relaxed);
-
-            Event told {};
-            told.type = Event::Type::cell;
-            told.time = judged.cell;
-            told.flag = (std::uint8_t) judged.verdict;
-            verdicts.push (told);
+            say (recognizer.push (fingerprinter, subCell, scan), tally);
         });
 
         nextPosition = transport.position + numSamples;
         shiftKnown.store (recognizer.isShiftKnown(), std::memory_order_relaxed);
         shiftSamples.store (recognizer.getShiftSamples(), std::memory_order_relaxed);
 
-        if (! realtime)
+        if (rendering)
         {
-            exportRecognised.fetch_add (recognised, std::memory_order_relaxed);
-            exportChanged.fetch_add (changed, std::memory_order_relaxed);
-            exportOutside.fetch_add (outside, std::memory_order_relaxed);
+            addToExport (tally);
 
             if (recognizer.isShiftKnown())
             {
@@ -321,19 +430,10 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
             }
         }
     }
-    else if (wasListening)
-    {
-        // The host stopped, or no longer says where it is: whatever comes
-        // next may be something else altogether.
-        fingerprinter.reset();
-        recognizer.forget();
-        shiftKnown.store (false, std::memory_order_relaxed);
-        shiftSamples.store (0, std::memory_order_relaxed);
-    }
 
     wasListening = listening;
     wasPlaying = transport.playing;
-    wasRealtime = realtime;
+    wasRendering = rendering;
     lastPosition = hasPlace ? transport.position : -1;
 
     playing.store (transport.playing, std::memory_order_relaxed);
@@ -348,9 +448,6 @@ Status Engine::getStatus() const noexcept
 {
     if (scanning.load())
         return Status::scanning;
-
-    if (full.load())
-        return Status::full;
 
     if (armed.load())
         return unlocated.load() ? Status::noPosition : Status::waiting;
@@ -368,8 +465,10 @@ Status Engine::getStatus() const noexcept
     if (! isAtThisRate (*scan))
         return Status::otherRate;
 
+    // Thirty minutes are scanned: said at rest, where it can be acted
+    // upon. While the host plays, the take is what matters.
     if (! playing.load())
-        return Status::stopped;
+        return full.load() ? Status::full : Status::stopped;
 
     if (unlocated.load())
         return Status::noPosition;
@@ -395,6 +494,14 @@ Summary Engine::getExportSummary() const noexcept
     Summary summary;
     const int recognised = exportRecognised.load(), changed = exportChanged.load(), outside = exportOutside.load();
     const int total = recognised + changed + outside;
+
+    if (exportOtherRate.load())
+    {
+        summary.known = summary.otherRate = true;
+        summary.renderRate = exportRenderRate.load();
+        summary.scanRate = exportScanRate.load();
+        return summary;
+    }
 
     if (total <= 0)
         return summary;
@@ -528,17 +635,30 @@ void Engine::tick()
         quietTicks = 0;
         calling.store (true);
     }
-    else if (quietTicks < quietTicksForStopped && ++quietTicks == quietTicksForStopped)
+    else if (calling.load())
     {
-        // The host no longer calls: it plays nothing, and what was being
-        // scanned has ended.
-        calling.store (false);
-        playing.store (false);
-        unlocated.store (false);
+        // A host with very long blocks calls seldom: it is given the time
+        // of three of them.
+        const double blockSeconds = (double) lastBlockSamples.load() / sampleRate.load();
+        const int patience = juce::jmax (quietTicksForStopped,
+                                         (int) std::ceil (quietBlocksForStopped * blockSeconds * ticksPerSecond));
 
-        if (scanning.exchange (false))
-            armed.store (false);
+        if (++quietTicks >= patience)
+        {
+            // The host no longer calls: it plays nothing, and what was
+            // being scanned has ended.
+            calling.store (false);
+            playing.store (false);
+            unlocated.store (false);
+
+            if (scanning.exchange (false))
+                armed.store (false);
+        }
     }
+
+    // A passage was given up: the plugin could not keep up with what it heard.
+    if (recorder.takeOverflow())
+        dropped.store (true);
 
     if (queue.getNumWaiting() > 0 || recorder.isOpen())
         digester.wake();

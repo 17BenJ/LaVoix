@@ -124,6 +124,32 @@ Recognizer::Judged Recognizer::push (const Fingerprinter& heard, std::int64_t su
     return { then == State::agrees && trusted ? Verdict::recognised : Verdict::changed, judged };
 }
 
+int Recognizer::finish (Judged* into) noexcept
+{
+    if (lastCell < 0)
+        return 0;
+
+    int count = 0;
+
+    // Those that push() has not judged yet: the last nine, or fewer when
+    // the reading was shorter than that.
+    for (auto judged = std::max (firstCell, lastCell - (lookAheadCells - 2)); judged <= lastCell; ++judged)
+    {
+        const State then = states[(size_t) (judged & (memory - 1))];
+        const bool trusted = lastDisagreement < 0 || lastDisagreement < judged - distrustCells;
+
+        into[count].cell = judged;
+        into[count].verdict = then == State::outside ? Verdict::outside
+                            : then == State::agrees && trusted ? Verdict::recognised
+                            : Verdict::changed;
+        ++count;
+    }
+
+    // Said once.
+    firstCell = lastCell + 1;
+    return count;
+}
+
 Recognizer::State Recognizer::compare (Cell heard, std::int64_t rank, const Scan& scan) noexcept
 {
     Cell scanned;

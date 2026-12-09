@@ -33,6 +33,11 @@ struct Summary
     int recognised = 0, changed = 0, outside = 0;
     bool shiftKnown = false;
     int shiftMs = 0;
+
+    /** The render was made at another sample rate than the scan: nothing
+        of the scan was used. */
+    bool otherRate = false;
+    double renderRate = 0.0, scanRate = 0.0;
 };
 
 /** The Scan mode inside the plugin: listens to the take while the host
@@ -54,7 +59,9 @@ public:
     /** Leaving the Scan mode releases Scanner. */
     void setScanMode (bool shouldScan);
 
-    /** Scanner: armed, the next playback is scanned. Means nothing in Live. */
+    /** Scanner: armed, the next playback is scanned. Means nothing in Live,
+        and is refused while a scan made at another sample rate is there:
+        nothing is replaced unless Effacer was pressed. */
     bool isArmed() const noexcept { return armed.load (std::memory_order_relaxed); }
     void setArmed (bool shouldBeArmed);
 
@@ -63,6 +70,17 @@ public:
     void erase();
 
     std::shared_ptr<const Scan> getScan() const { return handover.latest(); }
+
+    /** The sample rate the plugin runs at. */
+    double getSampleRate() const noexcept { return sampleRate.load (std::memory_order_relaxed); }
+
+    /** How much more may be scanned: thirty minutes, less what the scan
+        holds. None while a scan made at another sample rate is there. */
+    double getRoomSeconds() const;
+
+    /** Whether a passage was given up since Scanner was last pressed: the
+        plugin could not keep up with what it heard. */
+    bool hasDroppedPassage() const noexcept { return dropped.load (std::memory_order_relaxed); }
 
     /** Moves each time the scan is changed from within - a passage scanned,
         Effacer - and not when a project brings its own: what the host must
@@ -113,10 +131,20 @@ public:
                   const Transport& transport, bool realtime, float sibilantHz) noexcept;
 
 private:
+    struct Tally
+    {
+        int recognised = 0, changed = 0, outside = 0;
+    };
+
     void publish (const Finished& finished);
     void scanHasChanged();
     void note (std::int64_t cell, Verdict verdict);
+    void say (Recognizer::Judged judged, Tally& tally) noexcept;
+    void addToExport (const Tally& tally) noexcept;
+    void clearExport() noexcept;
+    void forgetDropped() noexcept;
     bool isAtThisRate (const Scan& scan) const noexcept;
+    std::int64_t roomFor (const Scan& scan) const noexcept;
     int toMilliseconds (int samples) const noexcept;
 
     EventQueue queue;
@@ -125,31 +153,35 @@ private:
     EventQueue verdicts;
 
     std::atomic<double> sampleRate { 48000.0 };
-    std::atomic<bool> scanMode { false }, armed { false }, full { false };
+    std::atomic<bool> scanMode { false }, armed { false }, full { false }, dropped { false };
     std::atomic<std::uint32_t> generation { 0 }; // of what is captured: Effacer, a project opened or prepare() start another
     std::atomic<std::uint32_t> armCount { 0 };   // how many times Scanner was pressed
     std::atomic<std::uint32_t> edits { 0 };      // how many times the scan was changed from within
-    std::atomic<std::int64_t> budget { 0 };      // samples that may still be kept, as of the last press
 
     // What the audio thread tells
     std::atomic<std::uint32_t> blocksSeen { 0 };
+    std::atomic<int> lastBlockSamples { 0 };
     std::atomic<bool> playing { false }, unlocated { false }, scanning { false }, calling { true };
     std::atomic<std::int64_t> playPosition { -1 };
     std::atomic<int> lastVerdict { (int) Verdict::none };
     std::atomic<bool> shiftKnown { false };
     std::atomic<int> shiftSamples { 0 };
     std::atomic<int> exportRecognised { 0 }, exportChanged { 0 }, exportOutside { 0 }, exportShiftSamples { 0 };
-    std::atomic<bool> exportShiftKnown { false };
+    std::atomic<bool> exportShiftKnown { false }, exportOtherRate { false };
+    std::atomic<double> exportRenderRate { 0.0 }, exportScanRate { 0.0 };
 
     // The audio thread's own
     Fingerprinter fingerprinter;
     Recognizer recognizer;
     std::uint32_t takesSeen = 0, armsSeen = 0;
     std::int64_t captured = 0;      // samples kept since Scanner was pressed
+    std::int64_t room = 0;          // samples the scan in hand may still take
+    std::int64_t unpublished = 0;   // samples kept that the scan in hand does not hold yet
+    std::int64_t running = 0;       // samples kept in a row, up to now
     std::int64_t lastPosition = -1; // where the block before said it was; -1: it did not say
     std::int64_t nextPosition = 0;  // where the block that follows the last one listened to begins
     std::int64_t exportPosition = 0;
-    bool wasPlaying = false, wasListening = false, wasRealtime = true;
+    bool wasPlaying = false, wasListening = false, wasRendering = false;
 
     // The window's
     mutable juce::CriticalSection spansLock; // the cells below, and the reading end of `verdicts`

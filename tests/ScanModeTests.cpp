@@ -80,6 +80,13 @@ void load (LaVoixProcessor& processor, const juce::MemoryBlock& block)
     processor.setStateInformation (block.getData(), (int) block.getSize());
 }
 
+/** The window's timer goes by this many times. */
+void idleTicks (Plugin& plugin, int ticks)
+{
+    for (int i = 0; i < ticks; ++i)
+        plugin.engine().tick();
+}
+
 /** A saved project with one of its properties changed (removed if `value` is null). */
 juce::MemoryBlock withProperty (const juce::MemoryBlock& project, const char* name, const char* value)
 {
@@ -950,10 +957,15 @@ TEST_CASE ("vingt minutes tiennent ; à trente le plugin le dit et n'efface rien
         engine.setArmed (true);
 
         play (plugin.processor, plugin.host, take.sound, whole (take.sound));
-        CHECK (engine.getStatus() == Status::full);
         CHECK_FALSE (engine.isArmed());
         idle (plugin.processor, plugin.host, 0.3);
         REQUIRE (engine.waitForDigestion (20000));
+        CHECK (engine.getStatus() == Status::full);
+
+        // While the host plays, the witness says what it always says.
+        play (plugin.processor, plugin.host, take.sound, { 0, at (1.5) });
+        CHECK (engine.getStatus() == Status::recognised);
+        idle (plugin.processor, plugin.host, 0.3);
         CHECK (engine.getStatus() == Status::full);
 
         const auto scanned = engine.getScan();
@@ -964,13 +976,16 @@ TEST_CASE ("vingt minutes tiennent ; à trente le plugin le dit et n'efface rien
         CHECK (scanned->cellAt (200000, cell));
         CHECK (scanned->cellAt (200000 + 179799, cell));
 
-        // Said until the next Scanner or Effacer.
+        // Said, at rest, until the next Scanner or Effacer.
         engine.setArmed (true);
         CHECK (engine.getStatus() != Status::full);
         engine.setArmed (false);
         play (plugin.processor, plugin.host, take.sound, { 0, at (1.0) });
         engine.setArmed (true);
         play (plugin.processor, plugin.host, take.sound, { at (1.0), at (2.0) });
+        CHECK_FALSE (engine.isArmed());
+        idle (plugin.processor, plugin.host, 0.3);
+        REQUIRE (engine.waitForDigestion (20000));
         CHECK (engine.getStatus() == Status::full);
         engine.erase();
         CHECK (engine.getStatus() != Status::full);
@@ -1193,23 +1208,196 @@ TEST_CASE ("la fréquence a changé depuis le scan", "[scanmode]")
     engine.tick();
     CHECK (engine.getChangedSpans().empty());
 
-    plugin.processor.setNonRealtime (true);
-    play (plugin.processor, plugin.host, take.sound, whole (take.sound));
-    CHECK_FALSE (engine.getExportSummary().known);
-    plugin.processor.setNonRealtime (false);
-
     // Saved again as it is.
     LaVoixProcessor reopened;
     load (reopened, saved (plugin.processor));
     CHECK (reopened.getScanEngine().getScan()->getPassages() == scanned->getPassages());
     CHECK (juce::exactlyEqual (reopened.getScanEngine().getScan()->getSampleRate(), 48000.0));
+}
 
-    // A new scan at the new rate takes its place.
+TEST_CASE ("Scanner ne s'arme pas tant qu'un scan fait à une autre fréquence est là", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    auto& engine = plugin.engine();
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    const auto scanned = engine.getScan();
+
+    REQUIRE (prepare (plugin.processor, 2, 2, 44100.0, 512));
+    CHECK (juce::exactlyEqual (engine.getSampleRate(), 44100.0));
     idle (plugin.processor, plugin.host, 0.1);
+
+    // Nothing is replaced behind the user's back: the old scan must be erased first.
+    engine.setArmed (true);
+    CHECK_FALSE (engine.isArmed());
+    play (plugin.processor, plugin.host, take.sound, { 0, at (3.0, 44100.0) });
+    idle (plugin.processor, plugin.host, 0.3);
+    REQUIRE (engine.waitForDigestion (20000));
+    CHECK (engine.getScan() == scanned);
+    CHECK (engine.getStatus() == Status::otherRate);
+
+    engine.erase();
     REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, { 0, at (3.0, 44100.0) }));
     CHECK (juce::exactlyEqual (engine.getScan()->getSampleRate(), 44100.0));
     CHECK (engine.getScan()->getPassages().size() == 1);
     CHECK (engine.getStatus() == Status::stopped);
+}
+
+TEST_CASE ("un rendu fait à une autre fréquence que le scan le dit", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    auto& engine = plugin.engine();
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+
+    // At the scan's own rate, nothing of the sort.
+    plugin.processor.setNonRealtime (true);
+    play (plugin.processor, plugin.host, take.sound, whole (take.sound));
+    CHECK (engine.getExportSummary().known);
+    CHECK_FALSE (engine.getExportSummary().otherRate);
+    plugin.processor.setNonRealtime (false);
+    idle (plugin.processor, plugin.host, 0.1);
+
+    // The host renders at 44.1 kHz a project scanned at 48.
+    REQUIRE (prepare (plugin.processor, 2, 2, 44100.0, 512));
+    plugin.processor.setNonRealtime (true);
+    play (plugin.processor, plugin.host, take.sound, whole (take.sound));
+
+    const auto summary = engine.getExportSummary();
+    CHECK (summary.known);
+    CHECK (summary.otherRate);
+    CHECK (juce::exactlyEqual (summary.renderRate, 44100.0));
+    CHECK (juce::exactlyEqual (summary.scanRate, 48000.0));
+    CHECK (summary.recognised == 0);
+
+    // In Live, the scan is nobody's business.
+    plugin.processor.setNonRealtime (false);
+    idle (plugin.processor, plugin.host, 0.1);
+    plugin.processor.setMode (Mode::live);
+    plugin.processor.setNonRealtime (true);
+    play (plugin.processor, plugin.host, take.sound, whole (take.sound));
+    CHECK (engine.getExportSummary().otherRate); // the last render made in Scan mode still stands
+    plugin.processor.setNonRealtime (false);
+}
+
+TEST_CASE ("le bilan d'export s'efface quand le scan change", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    auto& engine = plugin.engine();
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+
+    const auto render = [&]
+    {
+        plugin.processor.setNonRealtime (true);
+        play (plugin.processor, plugin.host, take.sound, whole (take.sound));
+        plugin.processor.setNonRealtime (false);
+        idle (plugin.processor, plugin.host, 0.1);
+        REQUIRE (engine.getExportSummary().known);
+    };
+
+    // A passage scanned again: what the export said was said of another scan.
+    render();
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, { at (2.0), at (4.0) }));
+    CHECK_FALSE (engine.getExportSummary().known);
+
+    render();
+    engine.erase();
+    CHECK_FALSE (engine.getExportSummary().known);
+
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    render();
+    const auto project = saved (plugin.processor);
+    load (plugin.processor, project);
+    CHECK_FALSE (engine.getExportSummary().known);
+}
+
+TEST_CASE ("le bilan d'export voit une fin de prise qui a changé", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    auto& engine = plugin.engine();
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+
+    // The last 50 ms of what is rendered are no longer what was scanned.
+    juce::AudioBuffer<float> song;
+    song.makeCopyOf (take.sound);
+    const auto other = heldNote (71.0, 0.2);
+
+    for (int i = 0; i < (int) at (0.05); ++i)
+        song.setSample (0, (int) at (7.95) + i, 0.2f * other.getSample (0, i));
+
+    plugin.processor.setNonRealtime (true);
+    play (plugin.processor, plugin.host, song, { at (7.0), at (8.0) });
+    plugin.processor.setNonRealtime (false);
+    idle (plugin.processor, plugin.host, 0.1);
+
+    const auto summary = engine.getExportSummary();
+    // 99 cells were read: 85 hold, and the 14 that had or followed the
+    // change do not - the last nine among them, judged when the render ends.
+    REQUIRE (summary.known);
+    CHECK (summary.changed >= 12);
+    CHECK (summary.recognised <= 88);
+    CHECK (summary.recognised >= 80);
+}
+
+TEST_CASE ("près de la limite, re-scanner la même boucle ne remplit pas le scan", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    auto& engine = plugin.engine();
+    plugin.processor.setMode (Mode::scan);
+    engine.setScan (fabricatedScan (1790.0));
+    CHECK (std::abs (engine.getRoomSeconds() - 10.0) < 0.1);
+
+    // Eight passes of two seconds over the same place: sixteen seconds
+    // heard, two seconds more in the scan.
+    engine.setArmed (true);
+
+    for (int pass = 0; pass < 8; ++pass)
+    {
+        play (plugin.processor, plugin.host, take.sound, { at (6.0), at (8.0) });
+        REQUIRE (engine.waitForDigestion (20000));
+        idleTicks (plugin, 1);
+    }
+
+    CHECK (engine.isArmed());
+    idle (plugin.processor, plugin.host, 0.3);
+    REQUIRE (engine.waitForDigestion (20000));
+    CHECK (engine.getStatus() != Status::full);
+    CHECK (engine.getScan()->getScannedSeconds() < 1792.5);
+    CHECK (engine.getScan()->getScannedSeconds() > 1791.5);
+    CHECK (std::abs (engine.getRoomSeconds() - (1800.0 - engine.getScan()->getScannedSeconds())) < 0.01);
+}
+
+TEST_CASE ("un hôte aux très gros blocs n'est pas pris pour arrêté entre deux blocs", "[scanmode]")
+{
+    // 16384 samples at 44.1 kHz: a block every 371 ms, seven ticks apart.
+    const double rate = 44100.0;
+    auto song = quiet (6.0);
+    Plugin plugin (rate, 2, 16384);
+    auto& engine = plugin.engine();
+    plugin.processor.setMode (Mode::scan);
+    engine.setArmed (true);
+
+    for (int block = 0; block < 12; ++block)
+    {
+        play (plugin.processor, plugin.host, song, { 16384 * block, 16384 * (block + 1) }, { 16384 });
+
+        for (int tick = 0; tick < 8; ++tick)
+        {
+            engine.tick();
+            CHECK (engine.isPlaying());
+            CHECK (engine.isArmed());
+        }
+    }
+
+    // And when it does stop calling: three blocks' worth of silence, no more.
+    for (int tick = 0; tick < 23; ++tick)
+        engine.tick();
+
+    CHECK_FALSE (engine.isPlaying());
+    CHECK_FALSE (engine.isArmed());
 }
 
 TEST_CASE ("un scan illisible dans le projet : le plugin s'ouvre sans scan, le reste est lu", "[scanmode]")
@@ -1292,8 +1480,18 @@ TEST_CASE ("la file déborde pendant le scan : le passage est abandonné, le sui
 
     CHECK (engine.getScan()->getScannedSeconds() < 149.0);
 
+    // And it is known, until the next press on Scanner or Effacer.
+    CHECK_FALSE (engine.hasDroppedPassage());
+    engine.tick();
+    CHECK (engine.hasDroppedPassage());
+    engine.setArmed (true);
+    CHECK_FALSE (engine.hasDroppedPassage());
+    engine.setArmed (false);
+
     engine.erase();
     REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    engine.tick();
+    CHECK_FALSE (engine.hasDroppedPassage());
     REQUIRE (engine.getScan()->getPassages().size() == 1);
     CHECK (engine.getScan()->getScannedSeconds() > 9.0);
 }

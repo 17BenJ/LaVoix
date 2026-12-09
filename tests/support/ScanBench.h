@@ -288,8 +288,30 @@ inline Heard recognise (const scan::Scan& scanned, const juce::AudioBuffer<float
     std::vector<float> block;
     size_t turn = 0;
 
+    const auto note = [&heard] (scan::Recognizer::Judged judged)
+    {
+        if (judged.verdict == scan::Verdict::none)
+            return;
+
+        heard.recognised += judged.verdict == scan::Verdict::recognised ? 1 : 0;
+        heard.changed += judged.verdict == scan::Verdict::changed ? 1 : 0;
+        heard.outside += judged.verdict == scan::Verdict::outside ? 1 : 0;
+        heard.cells.emplace_back (judged.cell, judged.verdict);
+    };
+
+    // A reading that ends: its last cells are judged with what they had.
+    const auto finish = [&]
+    {
+        scan::Recognizer::Judged last[scan::Recognizer::lookAheadCells];
+        const int count = recognizer.finish (last);
+
+        for (int i = 0; i < count; ++i)
+            note (last[i]);
+    };
+
     for (const auto& play : plays)
     {
+        finish();
         recognizer.reset();
 
         for (std::int64_t position = play.from; position < play.to;)
@@ -305,21 +327,14 @@ inline Heard recognise (const scan::Scan& scanned, const juce::AudioBuffer<float
 
             fingerprinter.push (channel, 1, length, position, [&] (std::int64_t subCell)
             {
-                const auto judged = recognizer.push (fingerprinter, subCell, scanned);
-
-                if (judged.verdict == scan::Verdict::none)
-                    return;
-
-                heard.recognised += judged.verdict == scan::Verdict::recognised ? 1 : 0;
-                heard.changed += judged.verdict == scan::Verdict::changed ? 1 : 0;
-                heard.outside += judged.verdict == scan::Verdict::outside ? 1 : 0;
-                heard.cells.emplace_back (judged.cell, judged.verdict);
+                note (recognizer.push (fingerprinter, subCell, scanned));
             });
 
             position += length;
         }
     }
 
+    finish();
     heard.shiftKnown = recognizer.isShiftKnown();
     heard.shiftSamples = recognizer.getShiftSamples();
     return heard;
