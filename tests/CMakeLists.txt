@@ -9,6 +9,7 @@ add_executable(lavoix_tests
     AntiPopTests.cpp
     MouthCleanerTests.cpp
     BreathControlTests.cpp
+    CaptureTests.cpp
     CleaningTests.cpp
     DeEsserTests.cpp
     EditorTests.cpp

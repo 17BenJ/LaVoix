@@ -1,0 +1,224 @@
+#pragma once
+
+#include "dsp/SignalPath.h"
+#include "scan/Capture.h"
+#include "scan/Fingerprint.h"
+#include "scan/Scan.h"
+
+#include <juce_audio_basics/juce_audio_basics.h>
+
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+/** Benches for the Scan mode: a song played to the capture as a host would
+    play it, without the plugin around it and without a thread. */
+namespace testing
+{
+/** A stretch of the song the host plays, in samples: [from, to[. */
+struct Play
+{
+    std::int64_t from = 0, to = 0;
+};
+
+/** What the capture is told of the path it listens to. */
+inline scan::CaptureFormat captureFormatFor (double sampleRate)
+{
+    SignalPath path;
+    path.prepare (sampleRate, 1);
+
+    scan::CaptureFormat format;
+    format.sampleRate = sampleRate;
+    format.stepSamples = path.getBreathStepSamples();
+    format.foresightSamples = path.getForesightSamples();
+    format.popInterval = path.getPopInterval();
+    format.findingsDelay = path.getFindingsDelaySamples();
+    return format;
+}
+
+/** The path, the fingerprint and the capture, wired as the plugin wires
+    them. The queue is emptied by hand. */
+struct ScanRig
+{
+    explicit ScanRig (double sampleRate = 48000.0, int queueCapacity = 1 << 16)
+        : format (captureFormatFor (sampleRate)), queue (queueCapacity), recorder (queue), builder (format)
+    {
+        path.prepare (sampleRate, 1);
+        path.setFindings (&recorder);
+        fingerprinter.prepare (sampleRate);
+        recorder.prepare (format);
+        block.reserve (1 << 16);
+    }
+
+    /** One block as the host hands it: `song[position, position + numSamples[`,
+        silence beyond the song or when the host does not play. What the
+        host plays is captured. */
+    void feed (const juce::AudioBuffer<float>& song, std::int64_t position, int numSamples, bool hostPlays, bool drainAfter = true)
+    {
+        block.assign ((size_t) numSamples, 0.0f);
+
+        if (hostPlays)
+            for (int i = 0; i < numSamples; ++i)
+                if (position + i >= 0 && position + i < song.getNumSamples())
+                    block[(size_t) i] = song.getSample (0, (int) (position + i));
+
+        work (position, numSamples, hostPlays);
+
+        if (drainAfter)
+            drain();
+    }
+
+    /** What the audio thread does with a block that lies in `block`. */
+    void work (std::int64_t position, int numSamples, bool hostPlays) noexcept
+    {
+        recorder.block (path.getInputTime(), numSamples, position, hostPlays, path.getSibilantFrequencyHz(), generation);
+
+        if (hostPlays)
+        {
+            const float* heard[1] = { block.data() };
+
+            fingerprinter.push (heard, 1, numSamples, position, [this] (std::int64_t subCell)
+            {
+                if (subCell % scan::subCellsPerCell == scan::subCellsPerCell - 1 && fingerprinter.hasCellEndingAt (subCell))
+                    recorder.cell (subCell / scan::subCellsPerCell, fingerprinter.cellEndingAt (subCell));
+            });
+        }
+        else
+        {
+            fingerprinter.reset();
+        }
+
+        float* channel[1] = { block.data() };
+        path.process (channel, 1, numSamples, settings);
+    }
+
+    /** Hands the builder what waits in the queue. */
+    void drain()
+    {
+        scan::Event events[256];
+
+        for (;;)
+        {
+            const int count = queue.pop (events, 256);
+
+            if (count == 0)
+                break;
+
+            for (int i = 0; i < count; ++i)
+                builder.push (events[i]);
+        }
+
+        collect();
+    }
+
+    /** Nothing more will come: what is open is finished as it stands. */
+    void flush()
+    {
+        drain();
+        builder.flush();
+        collect();
+    }
+
+    void collect()
+    {
+        for (auto& done : builder.takeFinished())
+            finished.push_back (std::move (done));
+    }
+
+    scan::CaptureFormat format;
+    SignalPath path;
+    scan::Fingerprinter fingerprinter;
+    scan::EventQueue queue;
+    scan::Recorder recorder;
+    scan::TakeBuilder builder;
+    std::vector<scan::Finished> finished;
+    std::uint32_t generation = 0;
+
+    SignalPath::Settings settings;
+    std::vector<float> block;
+};
+
+/** What a song gives once scanned. */
+struct BenchScan
+{
+    scan::CaptureFormat format;
+    scan::Scan scan;
+    std::vector<scan::Passage> passages; // as they came out, before they were merged
+};
+
+/** Plays stretches of a song to a ScanRig, one after the other, each at its
+    own positions. Between two of them the host stops for 0.3 s (silence,
+    nothing captured) if `hostStopsBetween`; otherwise it jumps, as a loop
+    does. At the end the host goes on running, stopped, for 0.3 s if
+    `hostKeepsRunningAfter`; otherwise nothing more comes. The passages are
+    merged into the scan in the order they come out. */
+inline BenchScan scanSong (const juce::AudioBuffer<float>& song, const std::vector<Play>& plays,
+                           bool hostStopsBetween = true, bool hostKeepsRunningAfter = true,
+                           double sampleRate = 48000.0, const std::vector<int>& blocks = { 512 },
+                           int queueCapacity = 1 << 16)
+{
+    ScanRig rig (sampleRate, queueCapacity);
+    size_t turn = 0;
+
+    const auto nextBlock = [&] { return blocks[turn++ % blocks.size()]; };
+
+    const auto stopped = [&] (double seconds)
+    {
+        for (auto left = (std::int64_t) std::llround (seconds * sampleRate); left > 0;)
+        {
+            const int length = (int) juce::jmin ((std::int64_t) nextBlock(), left);
+            rig.feed (song, 0, length, false);
+            left -= length;
+        }
+    };
+
+    for (size_t i = 0; i < plays.size(); ++i)
+    {
+        if (i > 0 && hostStopsBetween)
+            stopped (0.3);
+
+        for (std::int64_t position = plays[i].from; position < plays[i].to;)
+        {
+            const int length = (int) juce::jmin ((std::int64_t) nextBlock(), plays[i].to - position);
+            rig.feed (song, position, length, true);
+            position += length;
+        }
+    }
+
+    if (hostKeepsRunningAfter)
+        stopped (0.3);
+
+    rig.flush();
+
+    BenchScan result;
+    result.format = rig.format;
+
+    for (const auto& done : rig.finished)
+    {
+        result.passages.push_back (done.passage);
+        result.scan = result.scan.with (sampleRate, done.passage);
+    }
+
+    return result;
+}
+
+/** The mark of this kind that starts closest to `seconds`, if one does within `withinSeconds`. */
+inline const scan::Mark* markNear (const scan::Scan& scanned, scan::Kind kind, double seconds, double withinSeconds)
+{
+    const scan::Mark* closest = nullptr;
+    double distance = withinSeconds;
+
+    for (const auto& mark : scanned.getMarks())
+    {
+        const double away = std::abs ((double) mark.start / scanned.getSampleRate() - seconds);
+
+        if (mark.kind == kind && away <= distance)
+        {
+            closest = &mark;
+            distance = away;
+        }
+    }
+
+    return closest;
+}
+} // namespace testing

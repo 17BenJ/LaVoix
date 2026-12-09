@@ -61,6 +61,7 @@ target_sources(LaVoix PRIVATE
     src/music/Scales.cpp
     src/params/ParameterLayout.cpp
     src/presets/Presets.cpp
+    src/scan/Capture.cpp
     src/scan/Fingerprint.cpp
     src/scan/Scan.cpp
     src/ui/AutotunePanel.cpp
