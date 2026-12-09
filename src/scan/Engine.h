@@ -64,6 +64,11 @@ public:
 
     std::shared_ptr<const Scan> getScan() const { return handover.latest(); }
 
+    /** Moves each time the scan is changed from within - a passage scanned,
+        Effacer - and not when a project brings its own: what the host must
+        hear about, since the project now has something else to save. */
+    std::uint32_t getScanEdits() const noexcept { return edits.load (std::memory_order_relaxed); }
+
     /** The scan of a project being opened. Scanner is released. */
     void setScan (Scan loaded);
 
@@ -123,6 +128,7 @@ private:
     std::atomic<bool> scanMode { false }, armed { false }, full { false };
     std::atomic<std::uint32_t> generation { 0 }; // of what is captured: Effacer, a project opened or prepare() start another
     std::atomic<std::uint32_t> armCount { 0 };   // how many times Scanner was pressed
+    std::atomic<std::uint32_t> edits { 0 };      // how many times the scan was changed from within
     std::atomic<std::int64_t> budget { 0 };      // samples that may still be kept, as of the last press
 
     // What the audio thread tells

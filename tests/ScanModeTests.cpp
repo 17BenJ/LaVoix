@@ -7,6 +7,7 @@
 #include "support/FakeHost.h"
 #include "support/ScanBench.h"
 #include "support/Take.h"
+#include "support/WindowBench.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -315,6 +316,59 @@ TEST_CASE ("le témoin ne dit jamais « analyse en cours » quand il n'y a rien 
 
     CHECK (wrong == 0);
     CHECK (engine.getStatus() == Status::noScan);
+}
+
+TEST_CASE ("un scan fait ou effacé prévient l'hôte que le projet a changé", "[scanmode]")
+{
+    struct Ears final : juce::AudioProcessorListener
+    {
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
+        {
+            if (details.nonParameterStateChanged)
+                ++stateChanges;
+        }
+
+        int stateChanges = 0;
+    };
+
+    const auto take = makeTake();
+    Plugin plugin;
+    Ears ears;
+    plugin.processor.addListener (&ears);
+    plugin.processor.setMode (Mode::scan);
+    const int before = ears.stateChanges;
+
+    // A take is scanned: the project now holds something it must be saved
+    // with. The plugin looks twenty times a second, away from the sound.
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, { 0, take.sound.getNumSamples() }));
+    REQUIRE_FALSE (plugin.engine().getScan()->isEmpty());
+    CHECK (pumpUntil ([&] { return ears.stateChanges > before; }));
+    pump (200);
+    const int scanned = ears.stateChanges;
+    CHECK (scanned > before);
+
+    // Nothing more happens: nothing more is told.
+    pump (200);
+    CHECK (ears.stateChanges == scanned);
+
+    const auto project = saved (plugin.processor);
+
+    // Effacer: told once; with nothing left to erase, not again.
+    plugin.engine().erase();
+    CHECK (pumpUntil ([&] { return ears.stateChanges == scanned + 1; }));
+    plugin.engine().erase();
+    pump (200);
+    CHECK (ears.stateChanges == scanned + 1);
+
+    // A project being opened brings its scan: that is the host's doing, not a change to save.
+    load (plugin.processor, project);
+    REQUIRE_FALSE (plugin.engine().getScan()->isEmpty());
+    pump (200);
+    CHECK (ears.stateChanges == scanned + 1);
+
+    plugin.processor.removeListener (&ears);
 }
 
 TEST_CASE ("la lecture démarre le scan, son arrêt le termine et désarme", "[scanmode]")

@@ -107,9 +107,14 @@ void Engine::erase()
 
     // The generation moves on with every other change shut out: a passage
     // on its way either got in before, and goes now, or finds itself outdated.
-    handover.change ([this] (const Scan&)
+    handover.change ([this] (const Scan& erased)
     {
         generation.fetch_add (1);
+
+        // Erasing nothing changes nothing the project would save.
+        if (! erased.isEmpty())
+            edits.fetch_add (1, std::memory_order_relaxed);
+
         return std::make_shared<const Scan>();
     });
 
@@ -168,7 +173,10 @@ void Engine::publish (const Finished& finished)
         });
 
         if (done)
+        {
+            edits.fetch_add (1, std::memory_order_relaxed);
             scanHasChanged();
+        }
 
         if (! again)
             return;

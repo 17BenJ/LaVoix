@@ -379,6 +379,14 @@ void LaVoixProcessor::timerCallback()
     lockSeen.store (locked);
 
     scanEngine.tick();
+
+    // A take scanned, or erased: the project has something else to save.
+    // The host is told from here - the scan itself changes on other threads.
+    if (const auto edits = scanEngine.getScanEdits(); edits != scanEditsSeen)
+    {
+        scanEditsSeen = edits;
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+    }
 }
 
 //==============================================================================

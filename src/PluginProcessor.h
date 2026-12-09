@@ -232,5 +232,8 @@ private:
     // heard must be copied all the same.
     std::atomic<bool> lockSeen { false };
 
+    // How many edits of the scan the host has been told about (message thread).
+    std::uint32_t scanEditsSeen = 0;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LaVoixProcessor)
 };
