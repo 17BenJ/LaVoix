@@ -735,6 +735,19 @@ bool isLongEnough (double sampleRate, std::int64_t numCells) noexcept
     return (double) numCells * cellSamples (sampleRate) >= shortestPassageSeconds * sampleRate;
 }
 
+SensitivityPlace placeOf (float breathSensitivity) noexcept
+{
+    const float place = zeroToOne (breathSensitivity) * (float) (numSensitivities - 1);
+    const int below = juce::jmin (numSensitivities - 1, (int) place);
+    return { below, place - (float) below };
+}
+
+bool isClickTaken (std::uint8_t leastSensitivity, float mouthSensitivity) noexcept
+{
+    const float sensitivity = zeroToOne (mouthSensitivity);
+    return sensitivity > 0.0f && std::ceil (sensitivity * leastSensitivitySteps - 1.0e-3f) >= (float) leastSensitivity;
+}
+
 //==============================================================================
 Choice choiceAt (const std::vector<Choice>& choices, size_t index) noexcept
 {
@@ -774,11 +787,10 @@ float reductionDb (const Mark& mark, const CleanerSettings& settings) noexcept
             else
             {
                 // Between two of the eleven Sensibilités, the weight is in between.
-                const float place = zeroToOne (settings.breathSensitivity) * (float) (numSensitivities - 1);
-                const int below = juce::jmin (numSensitivities - 1, (int) place);
-                const int above = juce::jmin (numSensitivities - 1, below + 1);
-                const float lower = (float) mark.strength[(size_t) below], upper = (float) mark.strength[(size_t) above];
-                weight = (lower + (upper - lower) * (place - (float) below)) / 255.0f;
+                const auto place = placeOf (settings.breathSensitivity);
+                const int above = juce::jmin (numSensitivities - 1, place.below + 1);
+                const float lower = (float) mark.strength[(size_t) place.below], upper = (float) mark.strength[(size_t) above];
+                weight = (lower + (upper - lower) * place.towardsNext) / 255.0f;
             }
 
             // Down to the ceiling Quantité sets under the singing - that of
@@ -788,11 +800,7 @@ float reductionDb (const Mark& mark, const CleanerSettings& settings) noexcept
         }
 
         case Kind::click:
-        {
-            const float sensitivity = zeroToOne (settings.mouthSensitivity);
-            const bool taken = removed || std::ceil (sensitivity * leastSensitivitySteps - 1.0e-3f) >= (float) mark.leastSensitivity;
-            return taken ? clickReductionDb : 0.0f;
-        }
+            return removed || isClickTaken (mark.leastSensitivity, settings.mouthSensitivity) ? clickReductionDb : 0.0f;
 
         case Kind::pop:
             return AntiPop::maxReductionDb * (removed ? 1.0f : zeroToOne (settings.popAmount)) * (float) mark.strength[0] / 255.0f;
@@ -1008,7 +1016,7 @@ std::int64_t Scan::getEnd() const noexcept
     return passages.empty() ? 0 : (passages.back().firstCell + (std::int64_t) passages.back().cells.size()) * cellLength;
 }
 
-bool Scan::cellAt (std::int64_t cell, Cell& found) const noexcept
+const Passage* Scan::passageAt (std::int64_t cell) const noexcept
 {
     // The first passage that starts after this cell; the one before it may hold it.
     size_t low = 0, high = passages.size();
@@ -1024,15 +1032,20 @@ bool Scan::cellAt (std::int64_t cell, Cell& found) const noexcept
     }
 
     if (low == 0)
-        return false;
+        return nullptr;
 
     const auto& passage = passages[low - 1];
-    const std::int64_t place = cell - passage.firstCell;
+    return cell - passage.firstCell < (std::int64_t) passage.cells.size() ? &passage : nullptr;
+}
 
-    if (place >= (std::int64_t) passage.cells.size())
+bool Scan::cellAt (std::int64_t cell, Cell& found) const noexcept
+{
+    const auto* passage = passageAt (cell);
+
+    if (passage == nullptr)
         return false;
 
-    found = passage.cells[(size_t) place];
+    found = passage->cells[(size_t) (cell - passage->firstCell)];
     return true;
 }
 

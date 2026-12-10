@@ -1105,14 +1105,14 @@ TEST_CASE ("les choix s'écrivent et se relisent", "[scan]")
     CHECK (choiceOf (whole, scan::Kind::pop, 11.4, 11.6) == scan::Choice::removed);
 
     // Far in a long take at a high rate: still short.
-    auto far = passage (0.0, 2.0);
-    far.firstCell = 179000; // 1790 s
+    auto late = passage (0.0, 2.0);
+    late.firstCell = 179000; // 1790 s
     const double highRate = 192000.0;
-    const auto farChosen = scan::Scan (highRate, { far })
-                               .withChoice (scan::Kind::click, std::int64_t (179000) * 1920 + 48000 - 96, scan::Choice::removed);
-    REQUIRE (farChosen.hasChoices());
-    CHECK (farChosen.choicesToText().getNumBytesAsUTF8() < (size_t) 40);
-    CHECK (scan::Scan (highRate, { far }).withChoicesFromText (farChosen.choicesToText()).hasChoices());
+    const auto lateChosen = scan::Scan (highRate, { late })
+                                .withChoice (scan::Kind::click, std::int64_t (179000) * 1920 + 48000 - 96, scan::Choice::removed);
+    REQUIRE (lateChosen.hasChoices());
+    CHECK (lateChosen.choicesToText().getNumBytesAsUTF8() < (size_t) 40);
+    CHECK (scan::Scan (highRate, { late }).withChoicesFromText (lateChosen.choicesToText()).hasChoices());
 }
 
 TEST_CASE ("un texte de choix abîmé est ignoré", "[scan]")

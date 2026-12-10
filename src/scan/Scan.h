@@ -95,6 +95,20 @@ inline constexpr float leastSensitivitySteps = 250.0f;
 /** Whether so many cells make a passage worth keeping. */
 bool isLongEnough (double sampleRate, std::int64_t numCells) noexcept;
 
+/** Where a Sensibilité (0 to 1) stands among the eleven a breath is kept
+    for: the one below it, and how far it is towards the next. */
+struct SensitivityPlace
+{
+    int below = 0;
+    float towardsNext = 0.0f;
+};
+
+SensitivityPlace placeOf (float breathSensitivity) noexcept;
+
+/** Whether a mouth noise that asks for `leastSensitivity` is taken at this
+    Sensibilité (0 to 1). At 0, none is. */
+bool isClickTaken (std::uint8_t leastSensitivity, float mouthSensitivity) noexcept;
+
 //==============================================================================
 enum class Kind { breath, click, pop };
 
@@ -164,6 +178,9 @@ public:
     /** The cell scanned at this place of the song, if there is one. No
         allocation, no lock: the audio thread asks. */
     bool cellAt (std::int64_t cell, Cell& found) const noexcept;
+
+    /** The passage that holds this cell of the song; nullptr: none does. */
+    const Passage* passageAt (std::int64_t cell) const noexcept;
 
     /** This scan with one more passage: what was known where it lies is
         replaced, the rest is kept - an older passage cut in two keeps what
