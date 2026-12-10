@@ -4,6 +4,7 @@
 #include "dsp/BreathJudge.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -24,6 +25,55 @@ constexpr size_t headerSize = 4 + 2 + 4 + 4 + 4;
 constexpr size_t largestUnpacked = 64u << 20;
 constexpr double lowestRate = 8000.0, highestRate = 768000.0;
 constexpr std::int64_t furthestCell = std::int64_t (1) << 40;
+
+// The text of the choices: its format's number, and how near a noise found
+// again must be to the one that had a choice to take it.
+constexpr char choicesFormat = '1';
+constexpr double sameClickSeconds = 0.002, samePopSeconds = 0.010;
+
+// Every take scanned or read since the plugin was loaded has its number.
+std::atomic<std::uint64_t> takesMade { 0 };
+
+/** Where a breath starts, in samples from the start of its passage. */
+std::int64_t startOf (const Passage& passage, const Breath& breath) noexcept
+{
+    const std::int64_t step = passage.stepSamples;
+    return passage.firstStepMiddle + breath.firstStep * step - step / 2;
+}
+
+std::vector<Choice>& choicesOf (Passage& passage, Kind kind) noexcept
+{
+    return kind == Kind::breath ? passage.breathChoices : kind == Kind::click ? passage.clickChoices : passage.popChoices;
+}
+
+size_t countOf (const Passage& passage, Kind kind) noexcept
+{
+    return kind == Kind::breath ? passage.breaths.size() : kind == Kind::click ? passage.clicks.size() : passage.pops.size();
+}
+
+/** Sets the choice of one of the `count` noises a list stands beside. */
+void choose (std::vector<Choice>& choices, size_t index, size_t count, Choice choice)
+{
+    if (index >= count)
+        return;
+
+    choices.resize (count, Choice::automatic);
+    choices[index] = choice;
+}
+
+/** A list with nothing chosen is an empty one. */
+void tidy (std::vector<Choice>& choices)
+{
+    if (std::all_of (choices.begin(), choices.end(), [] (Choice choice) { return choice == Choice::automatic; }))
+        choices.clear();
+}
+
+void tidy (Passage& passage)
+{
+    tidy (passage.breathChoices);
+    tidy (passage.clickChoices);
+    tidy (passage.popChoices);
+}
 
 std::int64_t floorDivide (std::int64_t value, std::int64_t by) noexcept
 {
@@ -426,9 +476,11 @@ Passage cut (const Passage& whole, std::int64_t fromCell, std::int64_t toCell, i
     const std::int64_t firstStep = ceilDivide (from - whole.firstStepMiddle, step);
     piece.firstStepMiddle = (std::int32_t) (whole.firstStepMiddle + firstStep * step - from);
 
-    // A breath keeps the steps that lie whole inside the piece.
-    for (const auto& breath : whole.breaths)
+    // A breath keeps the steps that lie whole inside the piece. Whatever is
+    // kept of a noise keeps the choice made for it.
+    for (size_t i = 0; i < whole.breaths.size(); ++i)
     {
+        const auto& breath = whole.breaths[i];
         const auto steps = (std::int64_t) breath.underVoice.size();
         const std::int64_t start = whole.firstStepMiddle + breath.firstStep * step - step / 2;
         const std::int64_t first = juce::jmax (std::int64_t (0), ceilDivide (from - start, step));
@@ -449,31 +501,180 @@ Passage cut (const Passage& whole, std::int64_t fromCell, std::int64_t toCell, i
         kept.underVoice = slice (breath.underVoice);
         kept.aboveRoom = slice (breath.aboveRoom);
 
-        for (size_t i = 0; i < kept.weight.size(); ++i)
-            kept.weight[i] = slice (breath.weight[i]);
+        for (size_t s = 0; s < kept.weight.size(); ++s)
+            kept.weight[s] = slice (breath.weight[s]);
 
         piece.breaths.push_back (std::move (kept));
+        piece.breathChoices.push_back (choiceAt (whole.breathChoices, i));
     }
 
     // A click or a pop is there in full, or not at all.
-    for (const auto& click : whole.clicks)
+    for (size_t i = 0; i < whole.clicks.size(); ++i)
+    {
+        const auto& click = whole.clicks[i];
+
         if (click.first >= from && click.last < to)
         {
             auto kept = click;
             kept.first = (std::int32_t) (click.first - from);
             kept.last = (std::int32_t) (click.last - from);
             piece.clicks.push_back (kept);
+            piece.clickChoices.push_back (choiceAt (whole.clickChoices, i));
         }
+    }
 
-    for (const auto& pop : whole.pops)
+    for (size_t i = 0; i < whole.pops.size(); ++i)
+    {
+        const auto& pop = whole.pops[i];
+
         if (pop.start >= from && pop.start + (std::int64_t) pop.strengths.size() * interval <= to)
         {
             auto kept = pop;
             kept.start = (std::int32_t) (pop.start - from);
             piece.pops.push_back (std::move (kept));
+            piece.popChoices.push_back (choiceAt (whole.popChoices, i));
+        }
+    }
+
+    tidy (piece);
+    return piece;
+}
+
+/** Gives the noises of a new passage the choices of those that were at the
+    same place: a singer who does a passage again has the same breath there,
+    and has said once what to do with it. Whatever choices the passage came
+    with are not looked at. */
+void takeChoices (Passage& fresh, const std::vector<Mark>& known, double rate, int cellLength)
+{
+    fresh.breathChoices.clear();
+    fresh.clickChoices.clear();
+    fresh.popChoices.clear();
+
+    std::vector<const Mark*> chosen;
+
+    for (const auto& mark : known)
+        if (mark.choice != Choice::automatic)
+            chosen.push_back (&mark);
+
+    if (chosen.empty())
+        return;
+
+    const std::int64_t start = fresh.firstCell * cellLength;
+
+    // A breath: the one it shares the most with, if that is more than half of the shorter.
+    for (size_t i = 0; i < fresh.breaths.size(); ++i)
+    {
+        const std::int64_t from = start + startOf (fresh, fresh.breaths[i]);
+        const std::int64_t length = (std::int64_t) fresh.breaths[i].underVoice.size() * fresh.stepSamples;
+        std::int64_t most = 0;
+
+        for (const auto* mark : chosen)
+        {
+            if (mark->kind != Kind::breath)
+                continue;
+
+            const std::int64_t shared = juce::jmin (from + length, mark->start + mark->length) - juce::jmax (from, mark->start);
+
+            if (shared > most && 2 * shared > juce::jmin (length, mark->length))
+            {
+                most = shared;
+                choose (fresh.breathChoices, i, fresh.breaths.size(), mark->choice);
+            }
+        }
+    }
+
+    // A click, a pop: the nearest one that starts close enough.
+    const auto nearest = [&chosen] (Kind kind, std::int64_t place, double reach)
+    {
+        Choice choice = Choice::automatic;
+        std::int64_t closest = std::numeric_limits<std::int64_t>::max();
+
+        for (const auto* mark : chosen)
+        {
+            const std::int64_t distance = std::abs (mark->start - place);
+
+            if (mark->kind == kind && (double) distance < reach && distance < closest)
+            {
+                closest = distance;
+                choice = mark->choice;
+            }
         }
 
-    return piece;
+        return choice;
+    };
+
+    for (size_t i = 0; i < fresh.clicks.size(); ++i)
+        choose (fresh.clickChoices, i, fresh.clicks.size(), nearest (Kind::click, start + fresh.clicks[i].first, sameClickSeconds * rate));
+
+    for (size_t i = 0; i < fresh.pops.size(); ++i)
+        choose (fresh.popChoices, i, fresh.pops.size(), nearest (Kind::pop, start + fresh.pops[i].start, samePopSeconds * rate));
+
+    tidy (fresh);
+}
+
+/** One choice of the saved text. */
+struct WrittenChoice
+{
+    Kind kind = Kind::breath;
+    std::int64_t start = 0;
+    Choice choice = Choice::automatic;
+};
+
+/** Reads the text of the choices; false when anything in it is not what
+    choicesToText() writes. */
+bool readChoices (const juce::String& text, std::vector<WrittenChoice>& into)
+{
+    const char* at = text.toRawUTF8();
+    const char* const end = at + text.getNumBytesAsUTF8();
+
+    if (at == end || *at++ != choicesFormat)
+        return false;
+
+    while (at != end)
+    {
+        WrittenChoice read;
+
+        if (*at++ != ';' || at == end)
+            return false;
+
+        switch (*at++)
+        {
+            case 'b': read.kind = Kind::breath; break;
+            case 'c': read.kind = Kind::click; break;
+            case 'p': read.kind = Kind::pop; break;
+            default: return false;
+        }
+
+        if (at == end || *at++ != ':')
+            return false;
+
+        // Digits and nothing else: no sign, no space, and a number that fits.
+        int digits = 0;
+
+        for (; at != end && *at >= '0' && *at <= '9'; ++at, ++digits)
+        {
+            const std::int64_t digit = *at - '0';
+
+            if (read.start > (std::numeric_limits<std::int64_t>::max() - digit) / 10)
+                return false;
+
+            read.start = read.start * 10 + digit;
+        }
+
+        if (digits == 0 || at == end || *at++ != ':' || at == end)
+            return false;
+
+        switch (*at++)
+        {
+            case 'r': read.choice = Choice::removed; break;
+            case 'k': read.choice = Choice::kept; break;
+            default: return false;
+        }
+
+        into.push_back (read);
+    }
+
+    return true;
 }
 
 float zeroToOne (float value) noexcept
@@ -535,38 +736,66 @@ bool isLongEnough (double sampleRate, std::int64_t numCells) noexcept
 }
 
 //==============================================================================
+Choice choiceAt (const std::vector<Choice>& choices, size_t index) noexcept
+{
+    return index < choices.size() ? choices[index] : Choice::automatic;
+}
+
+bool isOutOfPlay (Kind kind, const CleanerSettings& settings) noexcept
+{
+    switch (kind)
+    {
+        case Kind::breath: return ! settings.breathOn || ! (zeroToOne (settings.breathAmount) > 0.0f);
+        case Kind::click:  return ! settings.mouthOn || ! (zeroToOne (settings.mouthSensitivity) > 0.0f);
+        case Kind::pop:    return ! settings.popOn || ! (zeroToOne (settings.popAmount) > 0.0f);
+    }
+
+    return true;
+}
+
 float reductionDb (const Mark& mark, const CleanerSettings& settings) noexcept
 {
+    if (mark.choice == Choice::kept || isOutOfPlay (mark.kind, settings))
+        return 0.0f;
+
+    const bool removed = mark.choice == Choice::removed;
+
     switch (mark.kind)
     {
         case Kind::breath:
         {
-            if (! settings.breathOn)
-                return 0.0f;
+            float weight = 0.0f;
 
-            // Between two of the eleven Sensibilités, the weight is in between.
-            const float place = zeroToOne (settings.breathSensitivity) * (float) (numSensitivities - 1);
-            const int below = juce::jmin (numSensitivities - 1, (int) place);
-            const int above = juce::jmin (numSensitivities - 1, below + 1);
-            const float lower = (float) mark.strength[(size_t) below], upper = (float) mark.strength[(size_t) above];
-            const float weight = (lower + (upper - lower) * (place - (float) below)) / 255.0f;
+            if (removed)
+            {
+                // All there is of it, whatever Sensibilité finds.
+                weight = (float) *std::max_element (mark.strength.begin(), mark.strength.end()) / 255.0f;
+            }
+            else
+            {
+                // Between two of the eleven Sensibilités, the weight is in between.
+                const float place = zeroToOne (settings.breathSensitivity) * (float) (numSensitivities - 1);
+                const int below = juce::jmin (numSensitivities - 1, (int) place);
+                const int above = juce::jmin (numSensitivities - 1, below + 1);
+                const float lower = (float) mark.strength[(size_t) below], upper = (float) mark.strength[(size_t) above];
+                weight = (lower + (upper - lower) * (place - (float) below)) / 255.0f;
+            }
 
-            // Down to the ceiling Quantité sets under the singing, never under the room.
-            const float drop = BreathJudge::dropFor (zeroToOne (settings.breathAmount));
+            // Down to the ceiling Quantité sets under the singing - that of
+            // Quantité in full for one removed by hand -, never under the room.
+            const float drop = BreathJudge::dropFor (removed ? 1.0f : zeroToOne (settings.breathAmount));
             return weight * juce::jlimit (0.0f, BreathJudge::maxReductionDb, juce::jmin (drop - mark.underVoiceDb, mark.aboveRoomDb));
         }
 
         case Kind::click:
         {
             const float sensitivity = zeroToOne (settings.mouthSensitivity);
-            const bool taken = settings.mouthOn && sensitivity > 0.0f
-                            && std::ceil (sensitivity * leastSensitivitySteps - 1.0e-3f) >= (float) mark.leastSensitivity;
+            const bool taken = removed || std::ceil (sensitivity * leastSensitivitySteps - 1.0e-3f) >= (float) mark.leastSensitivity;
             return taken ? clickReductionDb : 0.0f;
         }
 
         case Kind::pop:
-            return settings.popOn ? AntiPop::maxReductionDb * zeroToOne (settings.popAmount) * (float) mark.strength[0] / 255.0f
-                                  : 0.0f;
+            return AntiPop::maxReductionDb * (removed ? 1.0f : zeroToOne (settings.popAmount)) * (float) mark.strength[0] / 255.0f;
     }
 
     return 0.0f;
@@ -576,23 +805,57 @@ float reductionDb (const Mark& mark, const CleanerSettings& settings) noexcept
 Scan::Scan (double sampleRate, std::vector<Passage> sortedApart)
     : rate (sampleRate), cellLength (cellSamples (sampleRate)), passages (std::move (sortedApart))
 {
+    describe();
+
+    if (! passages.empty())
+    {
+        text = textOf (rate, passages);
+        serial = ++takesMade;
+    }
+}
+
+Scan::Scan (double sampleRate, std::vector<Passage> sortedApart, juce::String sameText, std::uint64_t sameSerial)
+    : rate (sampleRate), cellLength (cellSamples (sampleRate)), passages (std::move (sortedApart)),
+      text (std::move (sameText)), serial (sameSerial)
+{
+    describe();
+}
+
+/** The marks, in the order of the song, and where each one comes from. */
+void Scan::describe()
+{
+    struct Found
+    {
+        Mark mark;
+        Place place;
+    };
+
+    std::vector<Found> found;
     std::int64_t numCells = 0;
 
-    for (const auto& passage : passages)
+    for (size_t p = 0; p < passages.size(); ++p)
     {
+        const auto& passage = passages[p];
         numCells += (std::int64_t) passage.cells.size();
         const std::int64_t start = passage.firstCell * cellLength;
         const std::int64_t step = passage.stepSamples;
 
-        for (const auto& breath : passage.breaths)
+        const auto add = [&found, p] (const Mark& mark, size_t index)
         {
+            found.push_back ({ mark, { (std::uint32_t) p, (std::uint32_t) index } });
+        };
+
+        for (size_t i = 0; i < passage.breaths.size(); ++i)
+        {
+            const auto& breath = passage.breaths[i];
             Mark mark;
             mark.kind = Kind::breath;
-            mark.start = start + passage.firstStepMiddle + breath.firstStep * step - step / 2;
+            mark.start = start + startOf (passage, breath);
             mark.length = (std::int64_t) breath.underVoice.size() * step;
+            mark.choice = choiceAt (passage.breathChoices, i);
 
-            for (size_t i = 0; i < mark.strength.size(); ++i)
-                mark.strength[i] = largestOf (breath.weight[i]);
+            for (size_t s = 0; s < mark.strength.size(); ++s)
+                mark.strength[s] = largestOf (breath.weight[s]);
 
             // Its levels: those of the step that stands highest above the room.
             if (! breath.aboveRoom.empty())
@@ -602,36 +865,137 @@ Scan::Scan (double sampleRate, std::vector<Passage> sortedApart)
                 mark.underVoiceDb = highest < breath.underVoice.size() ? (float) breath.underVoice[highest] * breathDbStep : 0.0f;
             }
 
-            marks.push_back (mark);
+            add (mark, i);
         }
 
-        for (const auto& click : passage.clicks)
+        for (size_t i = 0; i < passage.clicks.size(); ++i)
         {
+            const auto& click = passage.clicks[i];
             Mark mark;
             mark.kind = Kind::click;
             mark.start = start + click.first;
             mark.length = (std::int64_t) click.last - click.first + 1;
             mark.leastSensitivity = click.leastSensitivity;
-            marks.push_back (mark);
+            mark.choice = choiceAt (passage.clickChoices, i);
+            add (mark, i);
         }
 
-        for (const auto& pop : passage.pops)
+        for (size_t i = 0; i < passage.pops.size(); ++i)
         {
+            const auto& pop = passage.pops[i];
             Mark mark;
             mark.kind = Kind::pop;
             mark.start = start + pop.start;
             mark.length = (std::int64_t) pop.strengths.size() * passage.popInterval;
             mark.strength[0] = largestOf (pop.strengths);
-            marks.push_back (mark);
+            mark.choice = choiceAt (passage.popChoices, i);
+            add (mark, i);
         }
     }
 
-    std::stable_sort (marks.begin(), marks.end(), [] (const Mark& a, const Mark& b) { return a.start < b.start; });
+    std::stable_sort (found.begin(), found.end(), [] (const Found& a, const Found& b) { return a.mark.start < b.mark.start; });
+
+    marks.reserve (found.size());
+    places.reserve (found.size());
+
+    for (const auto& one : found)
+    {
+        marks.push_back (one.mark);
+        places.push_back (one.place);
+        chosen = chosen || one.mark.choice != Choice::automatic;
+    }
 
     scannedSeconds = rate > 0.0 ? (double) numCells * cellLength / rate : 0.0;
+}
 
-    if (! passages.empty())
-        text = textOf (rate, passages);
+/** The rank of the mark of this kind that starts at this sample; -1: none. */
+int Scan::markAt (Kind kind, std::int64_t start) const noexcept
+{
+    auto mark = std::lower_bound (marks.begin(), marks.end(), start, [] (const Mark& one, std::int64_t place) { return one.start < place; });
+
+    for (; mark != marks.end() && mark->start == start; ++mark)
+        if (mark->kind == kind)
+            return (int) (mark - marks.begin());
+
+    return -1;
+}
+
+Scan Scan::withChoice (Kind kind, std::int64_t start, Choice choice) const
+{
+    const int found = markAt (kind, start);
+
+    if (found < 0 || marks[(size_t) found].choice == choice)
+        return *this;
+
+    auto next = passages;
+    const auto place = places[(size_t) found];
+    auto& passage = next[place.passage];
+    auto& choices = choicesOf (passage, kind);
+    choose (choices, place.index, countOf (passage, kind), choice);
+    tidy (choices);
+    return Scan (rate, std::move (next), text, serial);
+}
+
+Scan Scan::withoutChoices() const
+{
+    if (! chosen)
+        return *this;
+
+    auto next = passages;
+
+    for (auto& passage : next)
+    {
+        passage.breathChoices.clear();
+        passage.clickChoices.clear();
+        passage.popChoices.clear();
+    }
+
+    return Scan (rate, std::move (next), text, serial);
+}
+
+juce::String Scan::choicesToText() const
+{
+    if (! chosen)
+        return {};
+
+    juce::String written;
+    written << choicesFormat;
+
+    // A mark never starts before the song does; one that did would make a
+    // text that is not read back.
+    for (const auto& mark : marks)
+        if (mark.choice != Choice::automatic && mark.start >= 0)
+            written << ';' << (mark.kind == Kind::breath ? 'b' : mark.kind == Kind::click ? 'c' : 'p')
+                    << ':' << juce::String (mark.start)
+                    << ':' << (mark.choice == Choice::removed ? 'r' : 'k');
+
+    return written;
+}
+
+Scan Scan::withChoicesFromText (const juce::String& choicesText) const
+{
+    std::vector<WrittenChoice> read;
+
+    if (isEmpty() || ! readChoices (choicesText, read))
+        return *this;
+
+    auto next = passages;
+    bool changed = false;
+
+    for (const auto& one : read)
+    {
+        const int found = markAt (one.kind, one.start);
+
+        if (found < 0)
+            continue;
+
+        const auto place = places[(size_t) found];
+        auto& passage = next[place.passage];
+        choose (choicesOf (passage, one.kind), place.index, countOf (passage, one.kind), one.choice);
+        changed = true;
+    }
+
+    return changed ? Scan (rate, std::move (next), text, serial) : *this;
 }
 
 std::int64_t Scan::getStart() const noexcept
@@ -678,10 +1042,12 @@ Scan Scan::with (double sampleRate, Passage fresh) const
 
     if (isEmpty() || ! juce::exactlyEqual (sampleRate, rate))
     {
+        takeChoices (fresh, {}, sampleRate, cellSamples (sampleRate));
         next.push_back (std::move (fresh));
         return Scan (sampleRate, std::move (next));
     }
 
+    takeChoices (fresh, marks, rate, cellLength);
     const std::int64_t from = fresh.firstCell, to = from + (std::int64_t) fresh.cells.size();
     bool placed = false;
 

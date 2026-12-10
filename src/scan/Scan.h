@@ -53,6 +53,13 @@ struct Breath
     bool operator!= (const Breath& other) const noexcept { return ! (*this == other); }
 };
 
+/** What was decided by hand for a noise: nothing - its module and the
+    settings decide -, that it goes whatever the settings say, or that it stays. */
+enum class Choice : std::uint8_t { automatic, removed, kept };
+
+/** The choice made for the noise of this rank; none when the list stops before it. */
+Choice choiceAt (const std::vector<Choice>& choices, size_t index) noexcept;
+
 /** A stretch of the song heard in one go. It starts on a cell. The middle
     of step `i` is firstStepMiddle + i * stepSamples samples from its start,
     and firstStepMiddle is less than a step. */
@@ -68,6 +75,11 @@ struct Passage
     // What is usually learnt on the way
     float voiceDb = 0.0f, roomDb = 0.0f, sibilantHz = 0.0f;
     bool voiceKnown = false;
+
+    // The choices made by hand, one for each breath, click and pop; a list
+    // that is empty or stops early leaves the rest automatic. They are no
+    // part of what was heard: neither the scan's text nor == knows them.
+    std::vector<Choice> breathChoices, clickChoices, popChoices;
 
     bool operator== (const Passage& other) const noexcept;
     bool operator!= (const Passage& other) const noexcept { return ! (*this == other); }
@@ -90,7 +102,8 @@ enum class Kind { breath, click, pop };
     and what is needed to tell what the cleaners make of it.
     Breath: strength[i] is its largest weight at Sensibilité i; its levels
     are those of the step that stands highest above the room.
-    Click: leastSensitivity. Pop: strength[0] is its greatest strength. */
+    Click: leastSensitivity. Pop: strength[0] is its greatest strength.
+    `choice`: what was decided by hand for it. */
 struct Mark
 {
     Kind kind = Kind::breath;
@@ -98,6 +111,7 @@ struct Mark
     std::array<std::uint8_t, numSensitivities> strength {};
     float underVoiceDb = 0.0f, aboveRoomDb = 0.0f; // how far under the singing, above the room: 0 or more
     std::uint8_t leastSensitivity = 0;
+    Choice choice = Choice::automatic;
 };
 
 /** The cleaners' settings that decide what happens to a mark; 0 to 1. */
@@ -107,13 +121,21 @@ struct CleanerSettings
     float popAmount = 0.0f, breathAmount = 0.0f, breathSensitivity = 0.0f, mouthSensitivity = 0.0f;
 };
 
-/** What its module takes off a mark where it is strongest, in dB; 0: it is left alone. */
+/** Whether the module that deals with this kind of noise does nothing at
+    all: it is off, or its setting is at 0 - Quantité for the pops and the
+    breaths, Sensibilité for the mouth noises. No choice changes that. */
+bool isOutOfPlay (Kind kind, const CleanerSettings& settings) noexcept;
+
+/** What its module takes off a mark where it is strongest, in dB; 0: it is
+    left alone. A mark kept by hand is left alone; one removed by hand goes
+    as far as its module can take it, whatever the settings - unless the
+    module is out of play. */
 float reductionDb (const Mark& mark, const CleanerSettings& settings) noexcept;
 
 //==============================================================================
 /** The scan of a take: passages in the order of the song, that do not
     overlap, all heard at the same sample rate. A scan never changes; a new
-    passage makes a new scan. */
+    passage, or a choice made by hand, makes a new scan. */
 class Scan
 {
 public:
@@ -148,8 +170,40 @@ public:
         it knew on either side; a remainder too short to be a passage is
         dropped; a breath that is cut is shortened, a click or a pop that is
         cut is dropped. A scan made at another sample rate, or an empty one,
-        gives way to the new passage alone. */
+        gives way to the new passage alone.
+        The choices: what is kept of the older passages keeps its own; a
+        noise of the new passage takes the choice of a noise of its kind
+        that was at the same place - breaths that share more than half of
+        the shorter one, clicks that start less than 2 ms apart, pops less
+        than 10 ms apart. A choice whose noise is not found again is lost. */
     Scan with (double sampleRate, Passage fresh) const;
+
+    //==============================================================================
+    /** Whether a noise has a choice made by hand. */
+    bool hasChoices() const noexcept { return chosen; }
+
+    /** This scan with a choice for the mark of this kind that starts at
+        this sample of the song; the same scan when there is none. The take
+        is the same: the text is not made again, nor the take's number. */
+    Scan withChoice (Kind kind, std::int64_t start, Choice choice) const;
+
+    /** This scan with every noise back to automatic. */
+    Scan withoutChoices() const;
+
+    /** The choices as text, for the saved state, beside the scan's own
+        text: "1;b:123456:r;c:234567:k" - the format's number, then for each
+        choice the kind of the mark (b, c, p), where it starts and what was
+        chosen (r: removed, k: kept). Empty when there is none. */
+    juce::String choicesToText() const;
+
+    /** This scan with the choices such a text holds. An entry whose mark is
+        not there is skipped; a text that cannot be read is ignored whole. */
+    Scan withChoicesFromText (const juce::String& choicesText) const;
+
+    /** A number that tells takes apart: two scans have the same one when
+        they differ by their choices only; a new passage, or a text read
+        again, makes another. 0 when nothing is scanned. */
+    std::uint64_t getTakeSerial() const noexcept { return serial; }
 
     /** The scan as text, for the saved state; empty when nothing is
         scanned. Made once, with the scan. */
@@ -161,11 +215,26 @@ public:
     static bool fromText (const juce::String& text, Scan& into);
 
 private:
+    /** Where a mark comes from: its passage, and its rank among the noises of its kind there. */
+    struct Place
+    {
+        std::uint32_t passage = 0, index = 0;
+    };
+
+    /** The same take with other choices: its text and its number are kept. */
+    Scan (double sampleRate, std::vector<Passage> sortedApart, juce::String sameText, std::uint64_t sameSerial);
+
+    void describe();
+    int markAt (Kind kind, std::int64_t start) const noexcept;
+
     double rate = 0.0;
     int cellLength = 0;
     std::vector<Passage> passages;
     std::vector<Mark> marks;
+    std::vector<Place> places; // beside the marks
     double scannedSeconds = 0.0;
     juce::String text;
+    std::uint64_t serial = 0;
+    bool chosen = false;
 };
 } // namespace scan
