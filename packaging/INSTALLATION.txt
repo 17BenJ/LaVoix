@@ -1,16 +1,16 @@
 ﻿LaVoix — installation
 =====================
 
-Où on en est : étape 5 sur 7, deuxième partie — le mode Scan nettoie. Le
+Où on en est : étape 5 sur 7, deuxième partie : le mode Scan nettoie. Le
 bouton Live | Scan du bandeau du haut choisit la façon de travailler. En mode
 Scan, le plugin écoute la prise une fois, en entier, et retient où se trouvent
 les respirations, les bruits de bouche et les pops. Quand tu la relis, il la
 reconnaît et nettoie d'après ce qu'il a retenu : le même résultat à chaque
 lecture, en boucle comme à l'export. Une bande « LA PRISE » montre chaque
-bruit, et un clic sur une marque garde ce bruit ou le fait retirer, quoi que
-disent les réglages. Le mode Scan a été mis au point sans Ableton, avec un
-hôte simulé : c'est chez toi qu'il se vérifie. Ce qu'il faut regarder est
-décrit plus bas, sous « Le mode Scan ».
+bruit, et un clic sur une marque garde ce bruit ou le fait retirer. Le mode
+Scan a été mis au point sans Ableton, avec un hôte simulé : c'est chez toi
+qu'il se vérifie. Ce qu'il faut regarder est décrit plus bas, sous « Le mode
+Scan ».
 
 Le reste est comme à l'étape 4 : le nettoyage (de-esser, anti-pop,
 respirations, bruits de bouche), l'autotune et trois effets créatifs
@@ -370,8 +370,15 @@ Ce que le mode Scan fait au son.
   de-esser travaille comme en Live, mais il sait d'emblée où cette voix
   siffle. L'autotune et les effets ne changent pas.
 - Partout ailleurs — endroit jamais scanné, prise modifiée ou décalée, scan en
-  cours — le plugin travaille comme en Live. Dans le doute, c'est toujours
-  Live : il n'applique jamais un nettoyage au mauvais endroit.
+  cours — le plugin travaille comme en Live. Dans le doute, c'est Live qui
+  décide.
+- Une réserve : le plugin reconnaît la prise à son volume et à son timbre, par
+  tranches d'un centième de seconde. Si tu remplaces un bout de la prise par
+  un autre qui lui ressemble beaucoup (la même phrase rechantée, par exemple),
+  il peut prendre le début du nouveau bout pour l'ancien pendant une fraction
+  de seconde, et y appliquer l'ancien nettoyage. Donc re-scanne toujours un
+  passage que tu as modifié, même si le témoin y dit encore « reconnue » par
+  moments.
 - On passe de l'un à l'autre sans clic, et le retard reste de 0,2 seconde dans
   les deux modes.
 - Repasser en Live garde le scan sans s'en servir : pratique pour comparer les
@@ -380,10 +387,13 @@ Ce que le mode Scan fait au son.
 Décider bruit par bruit.
 
 - Un clic sur une marque inverse son sort. Un bruit qui partait est gardé : il
-  ressort tel quel. Un bruit laissé est retiré, et complètement : une
-  respiration descend jusqu'au bruit de fond, quoi que disent Sensibilité et
-  Quantité. La marque porte alors un point clair : c'est ton choix, et les
-  réglages n'y touchent plus.
+  ressort tel quel. Un bruit laissé est retiré autant que le module sait le
+  faire, comme si son réglage était au maximum : une respiration descend
+  jusqu'au bruit de fond, un bruit de bouche est effacé, un pop est atténué
+  comme à Quantité 100 % (un pop ne disparaît jamais tout à fait, en Scan
+  comme en Live). La marque porte alors un point clair : c'est ton choix, et
+  Sensibilité et Quantité n'y changent plus rien — sauf à 0 ou module éteint,
+  où plus rien n'est retiré (voir plus bas).
 - Clic droit sur une marque (ou Ctrl-clic, ou Alt-clic) : elle redevient
   automatique — ce sont de nouveau les réglages qui décident.
 - Tout auto (deux clics : le bouton demande confirmation) rend d'un coup
@@ -392,6 +402,9 @@ Décider bruit par bruit.
   qu'un clic ferait.
 - Tu peux cliquer pendant la lecture : le changement s'entend presque
   aussitôt.
+- Le Cmd-Z d'Ableton ne revient pas sur ces clics, ni sur Effacer. Pour
+  revenir sur un choix, re-clique la marque ou fais un clic droit ; un scan
+  effacé se refait en re-scannant.
 
 Les réglages du Nettoyage en mode Scan.
 
@@ -437,16 +450,19 @@ Ce que montre la bande.
   scanné : re-scanne-le » (l'ordinateur était trop occupé pendant le scan) ;
   ou, après un export, « Dernier export : prise reconnue à 100 % » — ou moins,
   avec le détail. Après un export, c'est cette ligne qui dit s'il a bien été
-  traité en Scan.
+  traité en Scan. Le détail « hors scan : N % » est normal quand l'export
+  contient des parties du morceau que tu n'as jamais scannées. Cette ligne
+  parle du dernier export fait en mode Scan.
 
 Limites.
 
 - Le plugin reconnaît la prise à sa place dans le morceau : il lui faut la vue
   Arrangement. En vue Session (clips lancés à la volée), il ne la retrouvera
   pas.
-- Si tu déplaces, étires ou modifies le clip après le scan, le plugin ne
-  reconnaît plus la prise à cet endroit : il la traite comme en Live, et le
-  témoin dit « prise modifiée » ou « prise décalée ». Re-scanne le passage.
+- Si tu déplaces, étires ou modifies le clip après le scan, re-scanne le
+  passage. En attendant, le plugin ne reconnaît normalement plus la prise à
+  cet endroit : il la traite comme en Live, et le témoin dit « prise
+  modifiée » ou « prise décalée ».
 - Fréquence d'échantillonnage. Un scan vaut pour la fréquence à laquelle il a
   été fait. Si tu changes celle du projet, le témoin le dit (« scan fait à
   44,1 kHz : Efface-le pour scanner à 48 kHz ») et Scanner reste grisé tant
@@ -469,7 +485,9 @@ Ce que j'aimerais que tu regardes, et que tu me dises.
    bande.)
 2. Le témoin dit-il « reconnue » : en lecture normale ? en boucle, y compris
    au moment où la boucle repart ? après avoir relancé la lecture ailleurs
-   dans la prise ?
+   dans la prise ? En boucle, vois-tu une zone orange ou le message « Prise
+   modifiée ici » près de la fin de la boucle, alors que tu n'as rien
+   modifié ?
 3. Après un export — et après un gel de piste — que dit la ligne « Dernier
    export » ?
 4. La bande est-elle lisible ? Les marques tombent-elles sur les bons bruits ?
@@ -482,7 +500,12 @@ Ce que j'aimerais que tu regardes, et que tu me dises.
    Entends-tu quelque chose au moment où une boucle repart, ou quand le témoin
    change ?
 8. Un bruit gardé d'un clic reste-t-il gardé après avoir fermé et rouvert le
-   projet ? Le clic droit sur une marque fonctionne-t-il dans Ableton ?
+   projet ? Et après avoir re-scanné le passage ? Le clic droit sur une marque
+   fonctionne-t-il dans Ableton ?
+9. Clique un trait (bruit de bouche ou pop) pendant la lecture : le clic
+   prend-il du premier coup ?
+10. Remplace un bout de la prise par un autre, ou déplace le clip, sans
+    re-scanner : que dit le témoin à cet endroit, et le son y est-il propre ?
 
 
 Mettre à jour

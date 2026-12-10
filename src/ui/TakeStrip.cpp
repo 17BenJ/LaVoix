@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace
 {
@@ -437,22 +438,34 @@ juce::String TakeStrip::describeAt (float x) const
 
 void TakeStrip::clickAt (float x, bool handBack)
 {
-    const auto mark = markAt (x);
+    if (const auto mark = markAt (x))
+        choose ({ mark->kind, mark->start }, handBack);
+}
 
-    if (! mark.has_value() || scan::isOutOfPlay (mark->kind, shown.settings))
+/** A click on this noise, wherever its mark is by now - out of the view, even. */
+void TakeStrip::choose (Aimed noise, bool handBack)
+{
+    if (shown.scan == nullptr || scan::isOutOfPlay (noise.kind, shown.settings))
         return;
 
-    auto wanted = scan::Choice::automatic;
+    for (const auto& mark : shown.scan->getMarks())
+    {
+        if (mark.kind != noise.kind || mark.start != noise.start)
+            continue;
 
-    // What was decided by hand is turned over; what the settings decided, too.
-    if (! handBack)
-        wanted = mark->choice == scan::Choice::removed ? scan::Choice::kept
-               : mark->choice == scan::Choice::kept    ? scan::Choice::removed
-               : mark->full                            ? scan::Choice::kept
-                                                       : scan::Choice::removed;
+        auto wanted = scan::Choice::automatic;
 
-    owner.setMarkChoice (mark->kind, mark->start, wanted);
-    refresh();
+        // What was decided by hand is turned over; what the settings decided, too.
+        if (! handBack)
+            wanted = mark.choice == scan::Choice::removed ? scan::Choice::kept
+                   : mark.choice == scan::Choice::kept    ? scan::Choice::removed
+                   : isFull (mark)                        ? scan::Choice::kept
+                                                          : scan::Choice::removed;
+
+        owner.setMarkChoice (mark.kind, mark.start, wanted);
+        refresh();
+        return;
+    }
 }
 
 /** The loudest 10 ms under each column of the lane, as a height: nothing
@@ -790,6 +803,15 @@ void TakeStrip::mouseDown (const juce::MouseEvent& event)
     dragStart = viewStart;
     scrolled = false;
     handsBack = event.mods.isRightButtonDown() || event.mods.isCtrlDown() || event.mods.isAltDown();
+    aimed.reset();
+
+    // The mark under the hand now: during playback it will have moved on
+    // by the time the button is let go.
+    const auto laneBox = lane.getBounds();
+
+    if (laneBox.contains (event.getPosition()))
+        if (const auto mark = markAt (event.position.x - (float) laneBox.getX()))
+            aimed = Aimed { mark->kind, mark->start };
 }
 
 void TakeStrip::mouseDrag (const juce::MouseEvent& event)
@@ -808,10 +830,10 @@ void TakeStrip::mouseDrag (const juce::MouseEvent& event)
 
 void TakeStrip::mouseUp (const juce::MouseEvent& event)
 {
-    const auto laneBox = lane.getBounds();
+    const auto wanted = std::exchange (aimed, std::nullopt);
 
-    if (! scrolled && laneBox.contains (event.getMouseDownPosition()) && laneBox.contains (event.getPosition()))
-        clickAt (event.position.x - (float) laneBox.getX(), handsBack);
+    if (wanted.has_value() && ! scrolled && lane.getBounds().contains (event.getPosition()))
+        choose (*wanted, handsBack);
 }
 
 /** A hand over a mark that takes a click. */

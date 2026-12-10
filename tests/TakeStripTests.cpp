@@ -1232,6 +1232,65 @@ TEST_CASE ("faire défiler la bande n'est pas cliquer", "[strip]")
     CHECK (breath().choice == scan::Choice::removed);
 }
 
+TEST_CASE ("pendant la lecture, le clic va à la marque qui était sous la main quand le bouton s'est enfoncé", "[strip]")
+{
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+    Hand hand (window);
+
+    // Five seconds on show: the take no longer fits, and passes under the
+    // playhead while the host plays.
+    window.press (window.zoomIn);
+    REQUIRE (window.strip.getViewSeconds() == Approx (5.0));
+
+    // Played up to half a second before the mouth noise that stands alone.
+    double played = Take::clickAloneAt - 0.5;
+    play (stage.processor, stage.host, stage.take.sound, { 0, at (played) });
+    window.strip.refresh();
+
+    const auto playOn = [&] (double seconds)
+    {
+        play (stage.processor, stage.host, stage.take.sound, { at (played), at (played + seconds) });
+        played += seconds;
+        window.strip.refresh();
+    };
+
+    const auto noise = [&]
+    {
+        const auto clicks = window.marks (scan::Kind::click);
+        REQUIRE (! clicks.empty());
+        REQUIRE (std::abs ((double) clicks.back().start / sampleRate - Take::clickAloneAt) < 0.05);
+        return clicks.back();
+    };
+
+    // The button goes down on the mark, and a tenth of a second of the song
+    // goes by before it is let go: the mark is no longer under the hand.
+    const auto aimedAt = noise();
+    const float x = aimedAt.left;
+    hand.press (x);
+    playOn (0.1);
+    const float travelled = x - noise().left;
+    REQUIRE (travelled > 6.0f);
+    REQUIRE (window.strip.describeAt (x).isEmpty());
+    hand.release (x);
+
+    CHECK (choiceIn (*stage.engine().getScan(), aimedAt) == (aimedAt.full ? scan::Choice::kept : scan::Choice::removed));
+    CHECK (chosenIn (*stage.engine().getScan()).size() == 1);
+
+    // And a button that went down beside every mark chooses nothing, even
+    // if a mark has come under the hand by the time it is let go.
+    const auto before = stage.engine().getScan();
+    const float ahead = noise().left - travelled;
+    REQUIRE (window.strip.describeAt (ahead).isEmpty());
+    hand.press (ahead);
+    playOn (0.1);
+    REQUIRE (std::abs (noise().left - ahead) <= 2.0f);
+    hand.release (ahead);
+
+    CHECK (stage.engine().getScan() == before);
+}
+
 TEST_CASE ("le module éteint, un clic ne fait rien et la bulle le dit", "[strip]")
 {
     Stage stage;

@@ -71,7 +71,10 @@ public:
         back to the settings. Anywhere else: nothing.
         The mark is the one the tooltip speaks of: a line within 6 pixels,
         the closest; failing that a range, taken for 12 pixels wide when it
-        is narrower. */
+        is narrower.
+        With the mouse, the mark is the one the button went down on: while
+        the host plays, the take passes under the hand, and a mark is no
+        longer where it was by the time the button is let go. */
     void clickAt (float x, bool handBack);
 
     double getViewStartSeconds() const noexcept { return viewStart; }
@@ -142,8 +145,16 @@ private:
         juce::uint32 askedAt = 0, until = 0; // until 0: nothing is asked
     };
 
+    /** A noise of the scan, as the plugin names it. */
+    struct Aimed
+    {
+        scan::Kind kind = scan::Kind::breath;
+        std::int64_t start = 0;
+    };
+
     static bool confirms (Question& question, Question& other);
     std::optional<ShownMark> markAt (float x) const;
+    void choose (Aimed noise, bool handBack);
 
     double takeStart() const noexcept;
     double takeEnd() const noexcept;
@@ -167,6 +178,7 @@ private:
     Question eraseQuestion, autoQuestion;
     double dragStart = 0.0;
     bool scrolled = false, handsBack = false; // since the mouse button went down
+    std::optional<Aimed> aimed;               // the mark it went down on, if any
 
     juce::String statusText, summaryText, hintText;
     juce::Colour statusColour;
