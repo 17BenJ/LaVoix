@@ -72,6 +72,29 @@ void scanDemoTake (LaVoixProcessor& processor, testing::FakeHost& host, const te
     testing::scanWithPlugin (processor, host, take.sound, { 0, take.sound.getNumSamples() });
 }
 
+/** Two choices made by hand, for the picture to show their sign: the
+    breath kept, the last mouth noise removed. */
+void chooseByHand (LaVoixProcessor& processor)
+{
+    const auto scanned = processor.getScanEngine().getScan();
+    const scan::Mark* breath = nullptr;
+    const scan::Mark* click = nullptr;
+
+    for (const auto& mark : scanned->getMarks())
+    {
+        if (mark.kind == scan::Kind::breath)
+            breath = &mark;
+        else if (mark.kind == scan::Kind::click)
+            click = &mark;
+    }
+
+    if (breath != nullptr)
+        processor.setMarkChoice (scan::Kind::breath, breath->start, scan::Choice::kept);
+
+    if (click != nullptr)
+        processor.setMarkChoice (scan::Kind::click, click->start, scan::Choice::removed);
+}
+
 CleaningPanel* findCleaning (juce::Component& parent)
 {
     for (auto* child : parent.getChildren())
@@ -134,7 +157,10 @@ int main (int argc, char* argv[])
     const auto take = testing::makeTake();
 
     if (scan)
+    {
         scanDemoTake (processor, host, take);
+        chooseByHand (processor);
+    }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
 

@@ -8,7 +8,8 @@
 #include <memory>
 
 /** What the tests of the window share: the message loop run by hand, the
-    window opened as a host opens it, a component found by its ID, a click. */
+    window opened as a host opens it, a component found by its ID, a click,
+    and what the mouse says. */
 namespace testing
 {
 inline constexpr juce::uint32 patienceMs = 20000;
@@ -104,25 +105,27 @@ ComponentType& require (juce::Component& root, const juce::String& id)
     return *component;
 }
 
+/** What the mouse tells a component: where it is inside it, what is held
+    down, and where the button went down. */
+inline juce::MouseEvent mouseEvent (juce::Component& target, juce::Point<float> position, juce::ModifierKeys modifiers,
+                                    juce::Point<float> downPosition)
+{
+    const auto now = juce::Time::getCurrentTime();
+
+    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), position, modifiers,
+                             juce::MouseInputSource::defaultPressure,
+                             juce::MouseInputSource::defaultOrientation,
+                             juce::MouseInputSource::defaultRotation,
+                             juce::MouseInputSource::defaultTiltX,
+                             juce::MouseInputSource::defaultTiltY,
+                             &target, &target, now, downPosition, now, 1, position != downPosition);
+}
+
 /** A plain left click at a position inside the given component. */
 inline void click (juce::Component& target, juce::Point<float> position)
 {
-    const auto source = juce::Desktop::getInstance().getMainMouseSource();
-    const auto now = juce::Time::getCurrentTime();
-
-    const auto event = [&] (juce::ModifierKeys modifiers)
-    {
-        return juce::MouseEvent (source, position, modifiers,
-                                 juce::MouseInputSource::defaultPressure,
-                                 juce::MouseInputSource::defaultOrientation,
-                                 juce::MouseInputSource::defaultRotation,
-                                 juce::MouseInputSource::defaultTiltX,
-                                 juce::MouseInputSource::defaultTiltY,
-                                 &target, &target, now, position, now, 1, false);
-    };
-
-    target.mouseDown (event (juce::ModifierKeys::leftButtonModifier));
-    target.mouseUp (event (juce::ModifierKeys()));
+    target.mouseDown (mouseEvent (target, position, juce::ModifierKeys::leftButtonModifier, position));
+    target.mouseUp (mouseEvent (target, position, juce::ModifierKeys(), position));
     pump();
 }
 } // namespace testing

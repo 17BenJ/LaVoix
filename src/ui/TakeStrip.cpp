@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace
 {
@@ -13,14 +14,17 @@ using scan::Status;
 constexpr int pad = 10;
 constexpr int rowTop = 8, rowHeight = 24;
 constexpr int titleWidth = 100;
-constexpr int scanWidth = 84, eraseWidth = 84, zoomWidth = 24, scaleWidth = 76;
+constexpr int scanWidth = 84, eraseWidth = 84, allAutoWidth = 84, zoomWidth = 24, scaleWidth = 76;
 constexpr int dotSize = 8;
 constexpr int laneTop = 38, laneHeight = 46;
 constexpr int summaryTop = 87, summaryHeight = 15;
 constexpr int legendWidth = 250; // at the right of the summary: what the three marks are
 
-constexpr float lineReach = 4.0f;  // how far from a line its tooltip still shows, in pixels
-constexpr float fullFromDb = 1.0f; // a mark is full when its module takes this much off it
+constexpr float lineReach = 6.0f;      // how far from a line the mouse still has it, in pixels
+constexpr float narrowestRange = 12.0f; // a narrower range is this wide for the mouse
+constexpr int clickSlack = 3;           // a button let go this close to where it went down has clicked
+constexpr float fullFromDb = 1.0f;      // a mark is full when its module takes this much off it
+constexpr float signSize = 5.0f;        // the dot of a choice made by hand
 
 // The take's contour: no height under the floor, full height `range` above it.
 constexpr float contourFloorDb = -66.0f, contourRangeDb = 60.0f;
@@ -31,7 +35,14 @@ bool same (double a, double b) noexcept
     return juce::exactlyEqual (a, b);
 }
 
-juce::String statusTextFor (Status status, int shiftMs)
+/** A sample rate as it is said: "48 kHz", "44,1 kHz". */
+juce::String rateText (double hertz)
+{
+    const auto kilohertz = juce::String (hertz / 1000.0, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+    return kilohertz.replaceCharacter ('.', ',') + " kHz";
+}
+
+juce::String statusTextFor (Status status, int shiftMs, double scanRate, double rate)
 {
     switch (status)
     {
@@ -40,7 +51,8 @@ juce::String statusTextFor (Status status, int shiftMs)
         case Status::noPosition: return "position inconnue";
         case Status::waiting:    return theme::utf8 ("en attente de la lecture…");
         case Status::digesting:  return "analyse en cours";
-        case Status::otherRate:  return theme::utf8 ("scan fait à une autre fréquence : re-scanne");
+        case Status::otherRate:
+            return theme::utf8 ("scan fait à ") + rateText (scanRate) + " : Efface-le pour scanner " + theme::utf8 ("à ") + rateText (rate);
         case Status::noScan:     return "aucun scan";
         case Status::stopped:    return theme::utf8 ("à l'arrêt");
         case Status::recognised: return "reconnue";
@@ -98,6 +110,10 @@ juce::String exportText (const scan::Summary& summary)
 {
     if (! summary.known)
         return {};
+
+    if (summary.otherRate)
+        return theme::utf8 ("Dernier export : fait à ") + rateText (summary.renderRate) + theme::utf8 (", le scan est à ")
+             + rateText (summary.scanRate) + theme::utf8 (" — traité comme en Live");
 
     auto text = theme::utf8 ("Dernier export : prise reconnue à ") + juce::String (summary.recognised) + " %";
     juce::StringArray rest;
@@ -164,8 +180,9 @@ bool TakeStrip::Shown::operator== (const Shown& other) const noexcept
         && armed == other.armed && playing == other.playing && same (playSeconds, other.playSeconds)
         && same (liveFrom, other.liveFrom) && same (liveTo, other.liveTo)
         && sameSpans (changed, other.changed) && sameSettings (settings, other.settings)
-        && same (viewStart, other.viewStart) && same (viewSeconds, other.viewSeconds)
-        && confirming == other.confirming && exported == other.exported;
+        && same (viewStart, other.viewStart) && same (viewSeconds, other.viewSeconds) && same (rate, other.rate)
+        && erasing == other.erasing && handingBack == other.handingBack && dropped == other.dropped
+        && exported == other.exported && exportWentWrong == other.exportWentWrong;
 }
 
 //==============================================================================
@@ -177,6 +194,7 @@ TakeStrip::TakeStrip (LaVoixProcessor& ownerToUse)
 
     scanButton.setComponentID ("scanButton");
     eraseButton.setComponentID ("eraseButton");
+    allAuto.setComponentID ("stripAllAuto");
     zoomOut.setComponentID ("zoomOut");
     zoomIn.setComponentID ("zoomIn");
     status.setComponentID ("scanStatus");
@@ -186,16 +204,19 @@ TakeStrip::TakeStrip (LaVoixProcessor& ownerToUse)
 
     scanButton.setButtonText ("Scanner");
     eraseButton.setButtonText ("Effacer");
+    allAuto.setButtonText ("Tout auto");
     zoomOut.setButtonText (theme::utf8 ("−"));
     zoomIn.setButtonText ("+");
 
     scanButton.setTooltip (theme::utf8 ("Écoute la prise pendant la prochaine lecture, pour la connaître"));
     eraseButton.setTooltip (theme::utf8 ("Oublie tout ce qui a été scanné"));
+    allAuto.setTooltip (theme::utf8 ("Oublie tes choix : chaque bruit redevient ce que les réglages en font"));
     zoomOut.setTooltip ("Voir plus de la prise");
     zoomIn.setTooltip (theme::utf8 ("Voir la prise de plus près"));
 
     scanButton.onClick = [this] { scanClicked(); };
     eraseButton.onClick = [this] { eraseClicked(); };
+    allAuto.onClick = [this] { allAutoClicked(); };
     zoomOut.onClick = [this] { zoom (false); };
     zoomIn.onClick = [this] { zoom (true); };
 
@@ -206,7 +227,7 @@ TakeStrip::TakeStrip (LaVoixProcessor& ownerToUse)
     // The lane is drawn by the strip, which also takes its mouse.
     lane.setInterceptsMouseClicks (false, false);
 
-    for (auto* child : std::initializer_list<juce::Component*> { &scanButton, &eraseButton, &zoomOut, &zoomIn,
+    for (auto* child : std::initializer_list<juce::Component*> { &scanButton, &eraseButton, &allAuto, &zoomOut, &zoomIn,
                                                                   &status, &scale, &summary, &lane })
         addAndMakeVisible (child);
 
@@ -221,6 +242,8 @@ void TakeStrip::resized()
     scanButton.setBounds (row.removeFromLeft (scanWidth));
 
     eraseButton.setBounds (row.removeFromRight (eraseWidth));
+    row.removeFromRight (6);
+    allAuto.setBounds (row.removeFromRight (allAutoWidth));
     row.removeFromRight (12);
     zoomIn.setBounds (row.removeFromRight (zoomWidth));
     scale.setBounds (row.removeFromRight (scaleWidth));
@@ -322,6 +345,8 @@ std::vector<TakeStrip::ShownMark> TakeStrip::getShownMarks() const
         ShownMark one;
         one.kind = mark.kind;
         one.full = isFull (mark);
+        one.choice = mark.choice;
+        one.start = mark.start;
 
         if (mark.kind == scan::Kind::breath)
         {
@@ -343,37 +368,91 @@ std::vector<TakeStrip::ShownMark> TakeStrip::getShownMarks() const
     return marks;
 }
 
-juce::String TakeStrip::describeAt (float x) const
+/** The mark the mouse has at this place of the lane. */
+std::optional<TakeStrip::ShownMark> TakeStrip::markAt (float x) const
 {
-    const ShownMark* found = nullptr;
-    float closest = lineReach;
-
+    std::optional<ShownMark> found;
     const auto marks = getShownMarks();
 
-    // A line first: it is the smaller target.
+    // A line first, as far as it reaches: it is the smaller target. Of two, the closer.
+    float closest = lineReach;
+
     for (const auto& mark : marks)
         if (mark.kind != scan::Kind::breath && std::abs (x - mark.left) <= closest)
         {
             closest = std::abs (x - mark.left);
-            found = &mark;
+            found = mark;
         }
 
-    if (found == nullptr)
-        for (const auto& mark : marks)
-            if (mark.kind == scan::Kind::breath && x >= mark.left && x <= mark.right)
-                found = &mark;
+    if (found.has_value())
+        return found;
 
-    if (found == nullptr)
-        return {};
+    // Then a range, wide enough to aim at. Of two, the one whose middle is closer.
+    closest = std::numeric_limits<float>::max();
 
-    switch (found->kind)
+    for (const auto& mark : marks)
     {
-        case scan::Kind::breath: return theme::utf8 (found->full ? "Respiration — retirée" : "Respiration — laissée");
-        case scan::Kind::click:  return theme::utf8 (found->full ? "Bruit de bouche — retiré" : "Bruit de bouche — laissé");
-        case scan::Kind::pop:    return theme::utf8 (found->full ? "Pop — atténué" : "Pop — laissé");
+        if (mark.kind != scan::Kind::breath)
+            continue;
+
+        const float reach = 0.5f * juce::jmax (mark.right - mark.left, narrowestRange);
+        const float away = std::abs (x - 0.5f * (mark.left + mark.right));
+
+        if (away <= reach && away < closest)
+        {
+            closest = away;
+            found = mark;
+        }
     }
 
-    return {};
+    return found;
+}
+
+juce::String TakeStrip::describeAt (float x) const
+{
+    const auto mark = markAt (x);
+
+    if (! mark.has_value())
+        return {};
+
+    const bool isBreath = mark->kind == scan::Kind::breath, isPop = mark->kind == scan::Kind::pop;
+    const auto& settings = shown.settings;
+
+    auto text = theme::utf8 (isBreath ? "Respiration — " : isPop ? "Pop — " : "Bruit de bouche — ")
+              + theme::utf8 (isBreath ? (mark->full ? "retirée" : "laissée")
+                                      : ! mark->full ? "laissé" : isPop ? "atténué" : "retiré");
+
+    // Out of play: nothing is taken and no click changes that; why.
+    if (scan::isOutOfPlay (mark->kind, settings))
+    {
+        const bool switchedOn = isBreath ? settings.breathOn : isPop ? settings.popOn : settings.mouthOn;
+        return text + theme::utf8 (! switchedOn ? " (module éteint)" : isBreath || isPop ? " (Quantité à 0)" : " (Sensibilité à 0)");
+    }
+
+    if (mark->choice != scan::Choice::automatic)
+        return text + theme::utf8 (" (ton choix) · clic droit : automatique");
+
+    return text + theme::utf8 (mark->full ? " · clic : garder" : isPop ? " · clic : atténuer" : " · clic : retirer");
+}
+
+void TakeStrip::clickAt (float x, bool handBack)
+{
+    const auto mark = markAt (x);
+
+    if (! mark.has_value() || scan::isOutOfPlay (mark->kind, shown.settings))
+        return;
+
+    auto wanted = scan::Choice::automatic;
+
+    // What was decided by hand is turned over; what the settings decided, too.
+    if (! handBack)
+        wanted = mark->choice == scan::Choice::removed ? scan::Choice::kept
+               : mark->choice == scan::Choice::kept    ? scan::Choice::removed
+               : mark->full                            ? scan::Choice::kept
+                                                       : scan::Choice::removed;
+
+    owner.setMarkChoice (mark->kind, mark->start, wanted);
+    refresh();
 }
 
 /** The loudest 10 ms under each column of the lane, as a height: nothing
@@ -466,7 +545,12 @@ TakeStrip::Shown TakeStrip::read() const
     now.shiftMs = engine.getShiftMs();
     now.armed = engine.isArmed();
     now.playing = engine.isPlaying();
-    now.exported = exportText (engine.getExportSummary());
+    now.rate = rate;
+    now.dropped = engine.hasDroppedPassage();
+
+    const auto lastExport = engine.getExportSummary();
+    now.exported = exportText (lastExport);
+    now.exportWentWrong = lastExport.known && lastExport.otherRate;
 
     if (rate > 0.0)
     {
@@ -509,11 +593,19 @@ void TakeStrip::refresh()
         now.liveTo = shown.liveTo;
     }
 
-    // "Effacer ?" does not wait for ever, and asks nothing once there is nothing to erase.
-    if (confirmUntil != 0 && ((juce::int32) (juce::Time::getMillisecondCounter() - confirmUntil) >= 0 || now.scan->isEmpty()))
-        confirmUntil = 0;
+    // A question does not wait for ever, and falls once there is nothing left to forget.
+    const auto time = juce::Time::getMillisecondCounter();
 
-    now.confirming = confirmUntil != 0;
+    const auto stillAsked = [time] (Question& question, bool somethingToForget)
+    {
+        if (question.isAsked() && ((juce::int32) (time - question.until) >= 0 || ! somethingToForget))
+            question = {};
+
+        return question.isAsked();
+    };
+
+    now.erasing = stillAsked (eraseQuestion, ! now.scan->isEmpty());
+    now.handingBack = stillAsked (autoQuestion, now.scan->hasChoices());
 
     // The view.
     const double seconds = owner.getStripSeconds();
@@ -561,37 +653,54 @@ void TakeStrip::show (Shown now, bool somethingElseChanged)
     const bool changed = somethingElseChanged || ! (now == shown);
     shown = std::move (now);
 
-    statusText = statusTextFor (shown.status, shown.shiftMs);
+    const bool empty = shown.scan == nullptr || shown.scan->isEmpty();
+    statusText = statusTextFor (shown.status, shown.shiftMs, empty ? 0.0 : shown.scan->getSampleRate(), shown.rate);
     statusColour = statusColourFor (shown.status);
 
-    const bool empty = shown.scan == nullptr || shown.scan->isEmpty();
     const bool busy = shown.status == Status::scanning || shown.status == Status::digesting;
     hintText = empty && ! busy ? theme::utf8 ("Appuie sur Scanner, puis lance la lecture") : juce::String();
 
-    // Under the lane: what the last export made of the take; failing that,
-    // what to do about a passage on show that was not recognised.
-    summaryText = shown.exported;
+    // Under the lane, what most needs doing something about: a passage on
+    // show that is no longer the take; a passage the plugin could not keep
+    // up with; failing those, what the last export made of the take.
+    summaryText.clear();
+    bool asksSomething = true;
+
+    for (const auto& span : shown.changed)
+        if (span.second > viewStart && span.first < viewStart + viewSeconds)
+        {
+            summaryText = theme::utf8 ("Prise modifiée ici : re-scanne ce passage");
+            break;
+        }
+
+    if (summaryText.isEmpty() && shown.dropped)
+        summaryText = theme::utf8 ("Un passage n'a pas pu être scanné : re-scanne-le");
 
     if (summaryText.isEmpty())
-        for (const auto& span : shown.changed)
-            if (span.second > viewStart && span.first < viewStart + viewSeconds)
-            {
-                summaryText = theme::utf8 ("Prise modifiée ici : re-scanne ce passage");
-                break;
-            }
+    {
+        summaryText = shown.exported;
+        asksSomething = shown.exportWentWrong;
+    }
 
     status.setText (statusText, juce::dontSendNotification);
     summary.setText (summaryText, juce::dontSendNotification);
-    summary.setColour (juce::Label::textColourId, shown.exported.isEmpty() && summaryText.isNotEmpty() ? theme::warning
-                                                                                                       : theme::textDim);
+    summary.setColour (juce::Label::textColourId, asksSomething && summaryText.isNotEmpty() ? theme::warning : theme::textDim);
     scale.setText (scaleText (viewSeconds), juce::dontSendNotification);
 
     scanButton.setButtonText (shown.armed ? theme::utf8 ("Arrêter") : juce::String ("Scanner"));
     scanButton.setColour (juce::TextButton::buttonColourId, shown.armed ? theme::danger.withMultipliedSaturation (0.8f).darker (0.5f)
                                                                          : theme::inset);
-    eraseButton.setButtonText (shown.confirming ? "Effacer ?" : "Effacer");
-    eraseButton.setColour (juce::TextButton::buttonColourId, shown.confirming ? theme::warning.darker (0.6f) : theme::inset);
+
+    // A scan made at another sample rate must be erased before anything is scanned.
+    scanButton.setEnabled (shown.status != Status::otherRate);
+
+    const auto asking = theme::warning.darker (0.6f);
+    eraseButton.setButtonText (shown.erasing ? "Effacer ?" : "Effacer");
+    eraseButton.setColour (juce::TextButton::buttonColourId, shown.erasing ? asking : theme::inset);
     eraseButton.setEnabled (! empty);
+    allAuto.setButtonText (shown.handingBack ? "Tout auto ?" : "Tout auto");
+    allAuto.setColour (juce::TextButton::buttonColourId, shown.handingBack ? asking : theme::inset);
+    allAuto.setEnabled (! empty && shown.scan->hasChoices());
 
     const int step = scaleStepOf (viewSeconds);
     zoomIn.setEnabled (step > 0);
@@ -627,18 +736,41 @@ void TakeStrip::scanClicked()
     refresh();
 }
 
+/** A click on a button that asks first. True when it is the answer: the
+    question was asked, and long enough ago for this not to be the second
+    click of a double-click - which leaves the question as it is. Otherwise
+    the question is asked, and the other button's falls: one at a time. */
+bool TakeStrip::confirms (Question& question, Question& other)
+{
+    const auto time = juce::Time::getMillisecondCounter();
+
+    if (question.isAsked())
+    {
+        if ((juce::int32) (time - question.askedAt) < confirmGuardMs)
+            return false;
+
+        question = {};
+        return true;
+    }
+
+    other = {};
+    question.askedAt = time;
+    question.until = juce::jmax ((juce::uint32) 1, time + (juce::uint32) eraseConfirmMs); // never 0, which says that nothing is asked
+    return false;
+}
+
 void TakeStrip::eraseClicked()
 {
-    if (confirmUntil != 0)
-    {
-        confirmUntil = 0;
+    if (confirms (eraseQuestion, autoQuestion))
         owner.getScanEngine().erase();
-    }
-    else
-    {
-        // Never 0, which says that nothing is asked.
-        confirmUntil = juce::jmax ((juce::uint32) 1, juce::Time::getMillisecondCounter() + (juce::uint32) eraseConfirmMs);
-    }
+
+    refresh();
+}
+
+void TakeStrip::allAutoClicked()
+{
+    if (confirms (autoQuestion, eraseQuestion))
+        owner.clearMarkChoices();
 
     refresh();
 }
@@ -653,9 +785,11 @@ void TakeStrip::scrollBy (double seconds)
 }
 
 //==============================================================================
-void TakeStrip::mouseDown (const juce::MouseEvent&)
+void TakeStrip::mouseDown (const juce::MouseEvent& event)
 {
     dragStart = viewStart;
+    scrolled = false;
+    handsBack = event.mods.isRightButtonDown() || event.mods.isCtrlDown() || event.mods.isAltDown();
 }
 
 void TakeStrip::mouseDrag (const juce::MouseEvent& event)
@@ -663,9 +797,38 @@ void TakeStrip::mouseDrag (const juce::MouseEvent& event)
     if (lane.getWidth() <= 0 || ! lane.getBounds().contains (event.getMouseDownPosition()))
         return;
 
+    // Beyond what a hand trembles by, this is scrolling: no click will come of it.
+    if (event.getDistanceFromDragStart() > clickSlack)
+        scrolled = true;
+
     // The take follows the hand.
     const double wanted = dragStart - (double) event.getDistanceFromDragStartX() / (double) lane.getWidth() * viewSeconds;
     scrollBy (wanted - viewStart);
+}
+
+void TakeStrip::mouseUp (const juce::MouseEvent& event)
+{
+    const auto laneBox = lane.getBounds();
+
+    if (! scrolled && laneBox.contains (event.getMouseDownPosition()) && laneBox.contains (event.getPosition()))
+        clickAt (event.position.x - (float) laneBox.getX(), handsBack);
+}
+
+/** A hand over a mark that takes a click. */
+void TakeStrip::mouseMove (const juce::MouseEvent& event)
+{
+    bool takesAClick = false;
+
+    if (lane.getBounds().contains (event.getPosition()))
+        if (const auto mark = markAt (event.position.x - (float) lane.getX()))
+            takesAClick = ! scan::isOutOfPlay (mark->kind, shown.settings);
+
+    setMouseCursor (takesAClick ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+}
+
+void TakeStrip::mouseExit (const juce::MouseEvent&)
+{
+    setMouseCursor (juce::MouseCursor::NormalCursor);
 }
 
 void TakeStrip::mouseWheelMove (const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
@@ -770,19 +933,34 @@ void TakeStrip::paint (juce::Graphics& g)
             g.drawRect (area, 1.0f);
         }
 
-        // The noises.
+        // The noises. One decided by hand is signed in the clear colour,
+        // full or faint: a dot above it, and an edging around a range.
         const float headY = well.getY() + 10.0f, footY = well.getBottom() - 5.0f;
+        const auto dot = juce::Rectangle<float> (signSize, signSize);
 
         eachMarkInView ([&] (const scan::Mark& mark, float markLeft, float markRight)
         {
             const bool full = isFull (mark);
+            const bool byHand = mark.choice != scan::Choice::automatic;
 
             if (mark.kind == scan::Kind::breath)
             {
+                const auto range = juce::Rectangle<float>::leftTopRightBottom (left + markLeft, well.getY() + 16.0f,
+                                                                               juce::jmax (left + markLeft + 2.0f, left + markRight), footY);
                 g.setColour (theme::cleaning.withAlpha (full ? 0.45f : 0.15f));
-                g.fillRoundedRectangle (juce::Rectangle<float>::leftTopRightBottom (left + markLeft, well.getY() + 16.0f,
-                                                                                   juce::jmax (left + markLeft + 2.0f, left + markRight), footY),
-                                        3.0f);
+                g.fillRoundedRectangle (range, 3.0f);
+
+                if (byHand)
+                {
+                    g.setColour (theme::text.withAlpha (0.8f));
+                    g.drawRoundedRectangle (range.reduced (0.5f), 3.0f, 1.0f);
+
+                    // Over the middle of what is in sight of it.
+                    const float middleX = 0.5f * (juce::jmax (range.getX(), well.getX()) + juce::jmin (range.getRight(), well.getRight()));
+                    g.setColour (theme::text);
+                    g.fillEllipse (dot.withCentre ({ middleX, well.getY() + 10.5f }));
+                }
+
                 return;
             }
 
@@ -795,6 +973,12 @@ void TakeStrip::paint (juce::Graphics& g)
                 g.fillEllipse (head);
             else
                 g.fillRect (head);
+
+            if (byHand)
+            {
+                g.setColour (theme::text);
+                g.fillEllipse (dot.withCentre ({ x, well.getY() + 4.0f }));
+            }
         });
 
         // Where the song is.

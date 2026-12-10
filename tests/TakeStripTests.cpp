@@ -17,13 +17,14 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using Catch::Approx;
 using namespace testing;
 
-// The strip of the Scan mode, in the window: what it shows of the take, and
-// what its four buttons do.
+// The strip of the Scan mode, in the window: what it shows of the take, what
+// its buttons do, and what a click on a mark does.
 
 namespace
 {
@@ -80,6 +81,7 @@ struct Window
           lane (require<juce::Component> (*editor, "takeLane")),
           scanButton (require<juce::TextButton> (*editor, "scanButton")),
           eraseButton (require<juce::TextButton> (*editor, "eraseButton")),
+          allAuto (require<juce::TextButton> (*editor, "stripAllAuto")),
           zoomOut (require<juce::TextButton> (*editor, "zoomOut")),
           zoomIn (require<juce::TextButton> (*editor, "zoomIn")),
           status (require<juce::Label> (*editor, "scanStatus")),
@@ -114,6 +116,7 @@ struct Window
     juce::Component& lane;
     juce::TextButton& scanButton;
     juce::TextButton& eraseButton;
+    juce::TextButton& allAuto;
     juce::TextButton& zoomOut;
     juce::TextButton& zoomIn;
     juce::Label& status;
@@ -145,6 +148,167 @@ juce::AudioBuffer<float> otherSong()
     mixIn (other, heldNote (55.0, 2.5), 3.2, sampleRate);
     mixIn (other, heldNote (67.0, 2.5), 6.0, sampleRate);
     return other;
+}
+
+using Keys = juce::ModifierKeys;
+const Keys leftClick (Keys::leftButtonModifier);
+const Keys rightClick (Keys::rightButtonModifier);
+const Keys ctrlClick (Keys::leftButtonModifier | Keys::ctrlModifier);
+const Keys altClick (Keys::leftButtonModifier | Keys::altModifier);
+
+/** What the mouse does in the strip, at so many pixels from the left of the
+    lane, half-way up it. The strip is told as a host tells it, and answers
+    at once: nothing here waits for the window's timer. */
+struct Hand
+{
+    explicit Hand (Window& windowToUse) : window (windowToUse) {}
+
+    juce::Point<float> placeOf (float x) const
+    {
+        const auto lane = window.lane.getBounds();
+        return { (float) lane.getX() + x, (float) lane.getCentreY() };
+    }
+
+    void pressAt (juce::Point<float> place, Keys keys = leftClick)
+    {
+        held = keys;
+        pressed = place;
+        window.strip.mouseDown (mouseEvent (window.strip, place, held, pressed));
+    }
+
+    void press (float x, Keys keys = leftClick) { pressAt (placeOf (x), keys); }
+    void dragTo (float x) { window.strip.mouseDrag (mouseEvent (window.strip, placeOf (x), held, pressed)); }
+
+    /** The button let go is still among the modifiers, as a host has it. */
+    void releaseAt (juce::Point<float> place) { window.strip.mouseUp (mouseEvent (window.strip, place, held, pressed)); }
+    void release (float x) { releaseAt (placeOf (x)); }
+
+    void click (float x, Keys keys = leftClick)
+    {
+        press (x, keys);
+        release (x);
+    }
+
+    void clickAt (juce::Point<float> place)
+    {
+        pressAt (place);
+        releaseAt (place);
+    }
+
+    void hover (float x) { window.strip.mouseMove (mouseEvent (window.strip, placeOf (x), Keys(), placeOf (x))); }
+
+    Window& window;
+    Keys held;
+    juce::Point<float> pressed;
+};
+
+float middleOf (const TakeStrip::ShownMark& mark)
+{
+    return 0.5f * (mark.left + mark.right);
+}
+
+const char* nameOf (scan::Kind kind)
+{
+    return kind == scan::Kind::breath ? "respiration" : kind == scan::Kind::click ? "bruit de bouche" : "pop";
+}
+
+/** What the plugin's scan holds for a mark on show. */
+scan::Choice choiceIn (const scan::Scan& scanned, const TakeStrip::ShownMark& shown)
+{
+    for (const auto& mark : scanned.getMarks())
+        if (mark.kind == shown.kind && mark.start == shown.start)
+            return mark.choice;
+
+    FAIL ("le scan n'a pas cette marque");
+    return scan::Choice::automatic;
+}
+
+/** The noises of the scan that carry a choice made by hand. */
+std::vector<std::pair<scan::Kind, std::int64_t>> chosenIn (const scan::Scan& scanned)
+{
+    std::vector<std::pair<scan::Kind, std::int64_t>> chosen;
+
+    for (const auto& mark : scanned.getMarks())
+        if (mark.choice != scan::Choice::automatic)
+            chosen.emplace_back (mark.kind, mark.start);
+
+    return chosen;
+}
+
+/** Ten seconds made by hand, for the aim: a breath of 20 ms at 2 s, a
+    breath from 4.0 to 4.5 s with a mouth noise in its middle, and at 6 s a
+    mouth noise with a pop a tenth of a second after it. */
+scan::Scan crowdedTake()
+{
+    auto passage = emptyTakeOf (10.0).getPassages().front();
+    passage.voiceDb = -18.0f;
+    passage.roomDb = -72.0f;
+    passage.voiceKnown = true;
+
+    const auto breathOf = [&passage] (double from, double seconds)
+    {
+        scan::Breath breath;
+        breath.firstStep = (std::int32_t) std::lround (from * sampleRate / (double) passage.stepSamples);
+        const auto steps = (size_t) std::lround (seconds * sampleRate / (double) passage.stepSamples);
+        breath.underVoice.assign (steps, scan::packBreathDb (20.0f));
+        breath.aboveRoom.assign (steps, scan::packBreathDb (30.0f));
+
+        for (auto& weight : breath.weight)
+            weight.assign (steps, 255);
+
+        return breath;
+    };
+
+    const auto clickOf = [] (double seconds)
+    {
+        scan::Click click;
+        click.first = (std::int32_t) at (seconds);
+        click.last = click.first + 96;
+        click.amount = 255;
+        click.leastSensitivity = 1;
+        return click;
+    };
+
+    scan::Pop pop;
+    pop.start = (std::int32_t) at (6.1);
+    pop.strengths.assign (40, 255);
+
+    passage.breaths = { breathOf (2.0, 0.02), breathOf (4.0, 0.5) };
+    passage.clicks = { clickOf (4.25), clickOf (6.0) };
+    passage.pops = { pop };
+    return scan::Scan (sampleRate, { passage });
+}
+
+/** How many pixels of the lane are of the clear colour a choice is signed
+    with, in the rows above the marks, around this place. */
+int clearPixelsAbove (Window& window, float x)
+{
+    const auto lane = window.lane.getBounds();
+    const juce::Rectangle<int> area (lane.getX() + juce::roundToInt (x) - 4, lane.getY(), 9, 15);
+    const auto picture = window.strip.createComponentSnapshot (area, false, 1.0f);
+    const auto clear = theme::text;
+    int count = 0;
+
+    for (int y = 0; y < picture.getHeight(); ++y)
+        for (int column = 0; column < picture.getWidth(); ++column)
+        {
+            const auto pixel = picture.getPixelAt (column, y);
+
+            if (std::abs (pixel.getRed() - clear.getRed()) + std::abs (pixel.getGreen() - clear.getGreen())
+                    + std::abs (pixel.getBlue() - clear.getBlue()) < 60)
+                ++count;
+        }
+
+    return count;
+}
+
+/** The settings at which the noises of the demonstration take are left
+    alone, their modules still in play. */
+void leaveTheNoisesAlone (LaVoixProcessor& processor)
+{
+    setParam (processor, ParamIDs::popAmount, 2.0f);
+    setParam (processor, ParamIDs::breathAmount, 1.0f);
+    setParam (processor, ParamIDs::mouthSens, 1.0f);
 }
 } // namespace
 
@@ -450,11 +614,12 @@ TEST_CASE ("les marques suivent les réglages", "[strip]")
     CHECK (fullOnes (scan::Kind::pop) == 0);
 }
 
-TEST_CASE ("la bulle dit ce que c'est et ce qui lui arrive", "[strip]")
+TEST_CASE ("la bulle dit ce qui arrive et quoi faire", "[strip]")
 {
     Stage stage;
     stage.scanTheTake();
     Window window (stage.processor);
+    Hand hand (window);
 
     const auto breath = window.marks (scan::Kind::breath);
     const auto clicks = window.marks (scan::Kind::click);
@@ -462,25 +627,40 @@ TEST_CASE ("la bulle dit ce que c'est et ce qui lui arrive", "[strip]")
     REQUIRE (breath.size() == 1);
     REQUIRE (clicks.size() == 2);
     REQUIRE (pops.size() == 1);
-    const float middle = 0.5f * (breath[0].left + breath[0].right);
+    const float middle = middleOf (breath[0]);
 
-    CHECK (window.strip.describeAt (middle) == utf8 ("Respiration — retirée"));
-    CHECK (window.strip.describeAt (clicks[0].left) == utf8 ("Bruit de bouche — retiré"));
-    CHECK (window.strip.describeAt (clicks[1].left + 2.0f) == utf8 ("Bruit de bouche — retiré"));
-    CHECK (window.strip.describeAt (pops[0].left) == utf8 ("Pop — atténué"));
+    // What the settings take: a click would keep it.
+    CHECK (window.strip.describeAt (middle) == utf8 ("Respiration — retirée · clic : garder"));
+    CHECK (window.strip.describeAt (clicks[0].left) == utf8 ("Bruit de bouche — retiré · clic : garder"));
+    CHECK (window.strip.describeAt (clicks[1].left + 2.0f) == utf8 ("Bruit de bouche — retiré · clic : garder"));
+    CHECK (window.strip.describeAt (pops[0].left) == utf8 ("Pop — atténué · clic : garder"));
 
     // Nothing where there is nothing.
     CHECK (window.strip.describeAt (window.xOf (3.0)).isEmpty());
     CHECK (window.strip.describeAt (-50.0f).isEmpty());
     CHECK (window.strip.describeAt ((float) window.lane.getWidth() + 50.0f).isEmpty());
 
-    stage.processor.setCleanerOn (Cleaner::breaths, false);
-    stage.processor.setCleanerOn (Cleaner::mouth, false);
-    stage.processor.setCleanerOn (Cleaner::antiPop, false);
+    // Decided by hand: said, with the way back.
+    hand.click (middle);
+    CHECK (window.strip.describeAt (middle) == utf8 ("Respiration — laissée (ton choix) · clic droit : automatique"));
+    hand.click (middle);
+    CHECK (window.strip.describeAt (middle) == utf8 ("Respiration — retirée (ton choix) · clic droit : automatique"));
+    hand.click (clicks[1].left);
+    CHECK (window.strip.describeAt (clicks[1].left) == utf8 ("Bruit de bouche — laissé (ton choix) · clic droit : automatique"));
+    hand.click (clicks[1].left);
+    CHECK (window.strip.describeAt (clicks[1].left) == utf8 ("Bruit de bouche — retiré (ton choix) · clic droit : automatique"));
+    hand.click (pops[0].left);
+    CHECK (window.strip.describeAt (pops[0].left) == utf8 ("Pop — laissé (ton choix) · clic droit : automatique"));
+    hand.click (pops[0].left);
+    CHECK (window.strip.describeAt (pops[0].left) == utf8 ("Pop — atténué (ton choix) · clic droit : automatique"));
+
+    // What the settings leave alone: a click would take it.
+    stage.processor.clearMarkChoices();
+    leaveTheNoisesAlone (stage.processor);
     window.strip.refresh();
-    CHECK (window.strip.describeAt (middle) == utf8 ("Respiration — laissée"));
-    CHECK (window.strip.describeAt (clicks[0].left) == utf8 ("Bruit de bouche — laissé"));
-    CHECK (window.strip.describeAt (pops[0].left) == utf8 ("Pop — laissé"));
+    CHECK (window.strip.describeAt (middle) == utf8 ("Respiration — laissée · clic : retirer"));
+    CHECK (window.strip.describeAt (clicks[0].left) == utf8 ("Bruit de bouche — laissé · clic : retirer"));
+    CHECK (window.strip.describeAt (pops[0].left) == utf8 ("Pop — laissé · clic : atténuer"));
 }
 
 TEST_CASE ("Effacer demande confirmation", "[strip]")
@@ -497,7 +677,8 @@ TEST_CASE ("Effacer demande confirmation", "[strip]")
     CHECK_FALSE (stage.engine().getScan()->isEmpty());
     CHECK_FALSE (window.strip.getShownMarks().empty());
 
-    // Twice: gone.
+    // Twice, and not in the same breath: gone.
+    pump (TakeStrip::confirmGuardMs + 50);
     window.press (window.eraseButton);
     CHECK (stage.engine().getScan()->isEmpty());
     CHECK (window.eraseButton.getButtonText() == "Effacer");
@@ -711,10 +892,10 @@ TEST_CASE ("rien ne se chevauche dans la bande", "[strip]")
     // The longest text the status can show: a scan made at another rate.
     stage.engine().setScan (emptyTakeOf (30.0, 44100.0));
     Window window (stage.processor);
-    const auto longest = utf8 ("scan fait à une autre fréquence : re-scanne");
-    REQUIRE (window.strip.getStatusText() == longest);
+    REQUIRE (window.strip.getStatusText() == utf8 ("scan fait à 44,1 kHz : Efface-le pour scanner à 48 kHz"));
+    const auto longest = utf8 ("scan fait à 176,4 kHz : Efface-le pour scanner à 88,2 kHz");
 
-    const char* const parts[] = { "scanButton", "scanStatus", "zoomOut", "stripScale", "zoomIn", "eraseButton",
+    const char* const parts[] = { "scanButton", "scanStatus", "zoomOut", "stripScale", "zoomIn", "stripAllAuto", "eraseButton",
                                   "takeLane", "scanSummary" };
 
     for (const int width : { 720, 960, 1440 })
@@ -751,42 +932,706 @@ TEST_CASE ("rien ne se chevauche dans la bande", "[strip]")
     const auto longestSummary = utf8 ("Dernier export : prise reconnue à 100 % (modifiée : 100 %, hors scan : 100 %) — décalée de 500 ms");
     CHECK (window.summary.getWidth() >= juce::GlyphArrangement::getStringWidthInt (window.summary.getFont(), longestSummary));
 
-    for (auto* button : { &window.scanButton, &window.eraseButton })
-        for (const auto& text : { utf8 ("Arrêter"), juce::String ("Scanner"), juce::String ("Effacer ?") })
+    for (const auto& text : { utf8 ("Un passage n'a pas pu être scanné : re-scanne-le"),
+                              utf8 ("Dernier export : fait à 176,4 kHz, le scan est à 88,2 kHz — traité comme en Live") })
+        CHECK (window.summary.getWidth() >= juce::GlyphArrangement::getStringWidthInt (window.summary.getFont(), text));
+
+    for (auto* button : { &window.scanButton, &window.eraseButton, &window.allAuto })
+        for (const auto& text : { utf8 ("Arrêter"), juce::String ("Scanner"), juce::String ("Effacer ?"), juce::String ("Tout auto ?") })
             CHECK (button->getWidth() >= juce::GlyphArrangement::getStringWidthInt (theme::font (12.0f, true), text) + 12);
 }
 
-TEST_CASE ("un clic sur une marque ne change rien", "[strip]")
+//==============================================================================
+// A click on a mark: the noise is kept, removed, or handed back.
+
+TEST_CASE ("un clic sur une marque pleine la garde, un clic sur une marque estompée la retire", "[strip]")
 {
     Stage stage;
     stage.scanTheTake();
     Window window (stage.processor);
-
-    const auto breath = window.marks (scan::Kind::breath);
-    REQUIRE (breath.size() == 1);
+    Hand hand (window);
 
     std::vector<float> before;
 
     for (const char* id : ParamIDs::all)
         before.push_back (getParam (stage.processor, id));
 
-    const auto scanned = stage.engine().getScan();
     const double start = window.strip.getViewStartSeconds();
+    const auto kinds = { scan::Kind::breath, scan::Kind::click, scan::Kind::pop };
 
-    // In the middle of the breath, where the lane is.
-    const auto laneBox = window.strip.getLocalArea (&window.lane, window.lane.getLocalBounds());
-    click (window.strip, { (float) laneBox.getX() + 0.5f * (breath[0].left + breath[0].right), (float) laneBox.getCentreY() });
+    for (const auto kind : kinds)
+    {
+        INFO (nameOf (kind));
 
+        // The last of its kind: for the mouth, the noise that stands alone.
+        const auto mark = window.marks (kind).back();
+        REQUIRE (mark.full);
+        REQUIRE (mark.choice == scan::Choice::automatic);
+        const float x = middleOf (mark);
+
+        hand.click (x);
+        auto now = window.marks (kind).back();
+        CHECK_FALSE (now.full);
+        CHECK (now.choice == scan::Choice::kept);
+        CHECK (now.start == mark.start);
+        CHECK (choiceIn (*stage.engine().getScan(), mark) == scan::Choice::kept);
+
+        // Faint, it is taken again - by hand, this time.
+        hand.click (x);
+        now = window.marks (kind).back();
+        CHECK (now.full);
+        CHECK (now.choice == scan::Choice::removed);
+        CHECK (choiceIn (*stage.engine().getScan(), mark) == scan::Choice::removed);
+
+        hand.click (x);
+        CHECK (window.marks (kind).back().choice == scan::Choice::kept);
+        CHECK (choiceIn (*stage.engine().getScan(), mark) == scan::Choice::kept);
+    }
+
+    CHECK (chosenIn (*stage.engine().getScan()).size() == 3);
+
+    // Nothing else has moved: no setting, no switch, not the view.
     std::vector<float> after;
 
     for (const char* id : ParamIDs::all)
         after.push_back (getParam (stage.processor, id));
 
     CHECK (after == before);
-    CHECK (stage.engine().getScan() == scanned);
     CHECK (stage.processor.isCleanerOn (Cleaner::breaths));
+    CHECK (stage.processor.isCleanerOn (Cleaner::mouth));
+    CHECK (stage.processor.isCleanerOn (Cleaner::antiPop));
     CHECK_FALSE (stage.engine().isArmed());
     CHECK (window.strip.getViewStartSeconds() == Approx (start));
-    CHECK (window.marks (scan::Kind::breath).size() == 1);
-    CHECK (window.marks (scan::Kind::breath)[0].full);
+    CHECK (window.strip.getShownMarks().size() == 4);
+
+    // Noises the settings leave alone, their modules in play: a click takes them.
+    stage.processor.clearMarkChoices();
+    leaveTheNoisesAlone (stage.processor);
+    window.strip.refresh();
+
+    for (const auto kind : kinds)
+    {
+        INFO (nameOf (kind) << ", laissé par les réglages");
+
+        // The first of its kind: for the mouth, the noise on the note, which
+        // the lowest Sensibilité does not take.
+        const auto mark = window.marks (kind).front();
+        REQUIRE_FALSE (mark.full);
+        REQUIRE (mark.choice == scan::Choice::automatic);
+
+        hand.click (middleOf (mark));
+        const auto now = window.marks (kind).front();
+        CHECK (now.full);
+        CHECK (now.choice == scan::Choice::removed);
+        CHECK (choiceIn (*stage.engine().getScan(), mark) == scan::Choice::removed);
+    }
+}
+
+TEST_CASE ("un clic droit la rend à l'automatique", "[strip]")
+{
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+    Hand hand (window);
+
+    const auto shown = [&] { return window.marks (scan::Kind::breath)[0]; };
+    REQUIRE (window.marks (scan::Kind::breath).size() == 1);
+    const float x = middleOf (shown());
+
+    // Nothing to hand back: nothing changes.
+    const auto untouched = stage.engine().getScan();
+    hand.click (x, rightClick);
+    CHECK (stage.engine().getScan() == untouched);
+
+    // The right button, or Ctrl, or Alt with the left one.
+    for (const auto gesture : { rightClick, ctrlClick, altClick })
+    {
+        hand.click (x);
+        REQUIRE (shown().choice == scan::Choice::kept);
+        REQUIRE_FALSE (shown().full);
+
+        hand.click (x, gesture);
+        CHECK (shown().choice == scan::Choice::automatic);
+        CHECK (shown().full);
+        CHECK_FALSE (stage.engine().getScan()->hasChoices());
+    }
+
+    // A noise removed by hand goes back the same way.
+    hand.click (x);
+    hand.click (x);
+    REQUIRE (shown().choice == scan::Choice::removed);
+    hand.click (x, rightClick);
+    CHECK (shown().choice == scan::Choice::automatic);
+    CHECK_FALSE (stage.engine().getScan()->hasChoices());
+
+    // What a click does, asked for by name.
+    window.strip.clickAt (x, false);
+    CHECK (shown().choice == scan::Choice::kept);
+    window.strip.clickAt (x, true);
+    CHECK (shown().choice == scan::Choice::automatic);
+}
+
+TEST_CASE ("un clic à côté ne fait rien", "[strip]")
+{
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+    Hand hand (window);
+
+    const auto breath = window.marks (scan::Kind::breath);
+    const auto clicks = window.marks (scan::Kind::click);
+    const auto pops = window.marks (scan::Kind::pop);
+    REQUIRE (breath.size() == 1);
+    REQUIRE (clicks.size() == 2);
+    REQUIRE (pops.size() == 1);
+    const auto untouched = stage.engine().getScan();
+
+    hand.click (window.xOf (3.0));           // in the phrase: no noise there
+    hand.click (clicks[1].left - 7.0f);      // beside a line
+    hand.click (clicks[1].left + 7.0f);
+    hand.click (pops[0].left + 7.0f);
+    hand.click (breath[0].left - 2.0f);      // just before the breath
+    hand.click (breath[0].right + 2.0f);
+
+    // Under a mark, but not in the lane.
+    const auto lane = window.lane.getBounds();
+    hand.clickAt ({ (float) lane.getX() + middleOf (breath[0]), (float) lane.getBottom() + 8.0f });
+    hand.clickAt ({ (float) lane.getX() + middleOf (breath[0]), (float) lane.getY() - 8.0f });
+
+    CHECK (stage.engine().getScan() == untouched);
+    CHECK_FALSE (stage.engine().getScan()->hasChoices());
+}
+
+TEST_CASE ("on vise un trait à 6 px près, et un trait posé sur une plage l'emporte", "[strip]")
+{
+    Stage stage;
+    stage.engine().setScan (crowdedTake());
+    Window window (stage.processor);
+    REQUIRE (window.strip.getViewSeconds() == Approx (10.0));
+
+    const auto breaths = window.marks (scan::Kind::breath);
+    const auto clicks = window.marks (scan::Kind::click);
+    const auto pops = window.marks (scan::Kind::pop);
+    REQUIRE (breaths.size() == 2);
+    REQUIRE (clicks.size() == 2);
+    REQUIRE (pops.size() == 1);
+
+    const auto shortBreath = breaths[0], longBreath = breaths[1];
+    const auto clickInBreath = clicks[0], clickAlone = clicks[1], pop = pops[0];
+    const float apart = pop.left - clickAlone.left;
+    INFO ("respiration courte de " << shortBreath.left << " à " << shortBreath.right << " px ; longue de " << longBreath.left
+          << " à " << longBreath.right << " px, un trait à " << clickInBreath.left << " px ; deux traits à " << apart << " px l'un de l'autre");
+    REQUIRE (shortBreath.right - shortBreath.left < 4.0f);
+    REQUIRE (clickInBreath.left > longBreath.left + 12.0f);
+    REQUIRE (clickInBreath.left < longBreath.right - 12.0f);
+    REQUIRE (apart > 8.0f);
+    REQUIRE (apart < 11.0f);
+
+    using Chosen = std::vector<std::pair<scan::Kind, std::int64_t>>;
+
+    /** What a click at this place of the lane chooses. */
+    const auto chosenBy = [&] (float x)
+    {
+        stage.processor.clearMarkChoices();
+        window.strip.refresh();
+        window.strip.clickAt (x, false);
+        return chosenIn (*stage.engine().getScan());
+    };
+
+    const auto only = [] (const TakeStrip::ShownMark& mark)
+    {
+        return Chosen { { mark.kind, mark.start } };
+    };
+
+    // A line: six pixels on either side, no more.
+    CHECK (chosenBy (clickAlone.left) == only (clickAlone));
+    CHECK (chosenBy (clickAlone.left - 5.5f) == only (clickAlone));
+    CHECK (chosenBy (clickAlone.left - 7.0f).empty());
+    CHECK (chosenBy (pop.left + 5.5f) == only (pop));
+    CHECK (chosenBy (pop.left + 7.0f).empty());
+
+    // Between two lines: the closest.
+    CHECK (chosenBy (clickAlone.left + 0.4f * apart) == only (clickAlone));
+    CHECK (chosenBy (clickAlone.left + 0.6f * apart) == only (pop));
+
+    // A line on a range wins as far as it reaches; beyond, the range.
+    CHECK (chosenBy (clickInBreath.left) == only (clickInBreath));
+    CHECK (chosenBy (clickInBreath.left + 5.5f) == only (clickInBreath));
+    CHECK (chosenBy (clickInBreath.left - 5.5f) == only (clickInBreath));
+    CHECK (chosenBy (clickInBreath.left + 8.0f) == only (longBreath));
+    CHECK (chosenBy (longBreath.left + 1.0f) == only (longBreath));
+    CHECK (chosenBy (longBreath.right - 1.0f) == only (longBreath));
+    CHECK (chosenBy (longBreath.left - 2.0f).empty()); // wide enough as it is
+
+    // A range too narrow to aim at is 12 pixels wide for the mouse.
+    const float middle = middleOf (shortBreath);
+    CHECK (chosenBy (middle + 5.0f) == only (shortBreath));
+    CHECK (chosenBy (middle - 5.0f) == only (shortBreath));
+    CHECK (chosenBy (middle + 7.0f).empty());
+    CHECK (chosenBy (middle - 7.0f).empty());
+
+    // The tooltip speaks of the mark a click would take.
+    stage.processor.clearMarkChoices();
+    window.strip.refresh();
+    CHECK (window.strip.describeAt (clickAlone.left - 5.5f).startsWith ("Bruit de bouche"));
+    CHECK (window.strip.describeAt (clickAlone.left - 7.0f).isEmpty());
+    CHECK (window.strip.describeAt (clickAlone.left + 0.6f * apart).startsWith ("Pop"));
+    CHECK (window.strip.describeAt (clickInBreath.left + 5.5f).startsWith ("Bruit de bouche"));
+    CHECK (window.strip.describeAt (clickInBreath.left + 8.0f).startsWith ("Respiration"));
+    CHECK (window.strip.describeAt (middle + 5.0f).startsWith ("Respiration"));
+    CHECK (window.strip.describeAt (middle + 7.0f).isEmpty());
+}
+
+TEST_CASE ("faire défiler la bande n'est pas cliquer", "[strip]")
+{
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+    Hand hand (window);
+
+    // Five seconds on show: the take no longer fits, and scrolls under the hand.
+    window.press (window.zoomIn);
+    REQUIRE (window.strip.getViewSeconds() == Approx (5.0));
+    window.strip.scrollBy (Take::breathAt - 2.0 - window.strip.getViewStartSeconds());
+
+    const auto breath = [&] { return window.marks (scan::Kind::breath).at (0); };
+    const float x = middleOf (breath());
+    const double start = window.strip.getViewStartSeconds();
+    const double perPixel = 5.0 / (double) window.lane.getWidth();
+    const auto untouched = stage.engine().getScan();
+
+    // Pressed on the breath, dragged 30 pixels, let go: the take has followed
+    // the hand, the breath is still under it, and nothing was chosen.
+    hand.press (x);
+    hand.dragTo (x - 30.0f);
+    hand.release (x - 30.0f);
+    CHECK (window.strip.getViewStartSeconds() == Approx (start + 30.0 * perPixel).margin (1.0e-6));
+    CHECK (std::abs (middleOf (breath()) - (x - 30.0f)) <= 1.0f);
+    CHECK (stage.engine().getScan() == untouched);
+
+    // There and back, let go where it was pressed: still not a click.
+    hand.press (x - 30.0f);
+    hand.dragTo (x);
+    hand.dragTo (x - 30.0f);
+    hand.release (x - 30.0f);
+    CHECK (stage.engine().getScan() == untouched);
+
+    // The same with the right button: nothing is handed back by scrolling.
+    hand.click (x - 30.0f);
+    REQUIRE (breath().choice == scan::Choice::kept);
+    hand.press (x - 30.0f, rightClick);
+    hand.dragTo (x);
+    hand.release (x);
+    CHECK (breath().choice == scan::Choice::kept);
+
+    // A hand that trembles by two pixels has clicked.
+    const float held = middleOf (breath());
+    hand.press (held);
+    hand.dragTo (held + 2.0f);
+    hand.release (held + 2.0f);
+    CHECK (breath().choice == scan::Choice::removed);
+}
+
+TEST_CASE ("le module éteint, un clic ne fait rien et la bulle le dit", "[strip]")
+{
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+    Hand hand (window);
+
+    const auto clicks = window.marks (scan::Kind::click);
+    const auto pops = window.marks (scan::Kind::pop);
+    REQUIRE (window.marks (scan::Kind::breath).size() == 1);
+    REQUIRE (clicks.size() == 2);
+    REQUIRE (pops.size() == 1);
+    const float x = middleOf (window.marks (scan::Kind::breath)[0]);
+
+    const auto cursor = [&] (float place)
+    {
+        hand.hover (place);
+        return window.strip.getMouseCursor();
+    };
+
+    const juce::MouseCursor plain (juce::MouseCursor::NormalCursor), pointing (juce::MouseCursor::PointingHandCursor);
+
+    // In play: the hand says the mark can be clicked.
+    CHECK (cursor (x) == pointing);
+    CHECK (cursor (clicks[1].left) == pointing);
+    CHECK (cursor (window.xOf (3.0)) == plain);
+
+    // A choice made while the module was on.
+    hand.click (x);
+    REQUIRE (window.marks (scan::Kind::breath)[0].choice == scan::Choice::kept);
+    const auto chosen = stage.engine().getScan();
+
+    // Switched off: no click of any kind does anything, and the tooltip says why.
+    stage.processor.setCleanerOn (Cleaner::breaths, false);
+    window.strip.refresh();
+    CHECK (window.strip.describeAt (x) == utf8 ("Respiration — laissée (module éteint)"));
+    hand.click (x);
+    hand.click (x, rightClick);
+    window.strip.clickAt (x, false);
+    window.strip.clickAt (x, true);
+    CHECK (stage.engine().getScan() == chosen);
+    CHECK (cursor (x) == plain);
+    CHECK (cursor (clicks[1].left) == pointing); // the other modules are as they were
+
+    // Back on: the choice is as it was left.
+    stage.processor.setCleanerOn (Cleaner::breaths, true);
+    window.strip.refresh();
+    CHECK (window.marks (scan::Kind::breath)[0].choice == scan::Choice::kept);
+    CHECK (window.strip.describeAt (x) == utf8 ("Respiration — laissée (ton choix) · clic droit : automatique"));
+    CHECK (cursor (x) == pointing);
+
+    // A module's own setting at nothing: the same, and the tooltip says which.
+    setParam (stage.processor, ParamIDs::breathAmount, 0.0f);
+    setParam (stage.processor, ParamIDs::mouthSens, 0.0f);
+    setParam (stage.processor, ParamIDs::popAmount, 0.0f);
+    window.strip.refresh();
+    CHECK (window.strip.describeAt (x) == utf8 ("Respiration — laissée (Quantité à 0)"));
+    CHECK (window.strip.describeAt (clicks[1].left) == utf8 ("Bruit de bouche — laissé (Sensibilité à 0)"));
+    CHECK (window.strip.describeAt (pops[0].left) == utf8 ("Pop — laissé (Quantité à 0)"));
+    hand.click (x);
+    hand.click (clicks[1].left);
+    hand.click (pops[0].left);
+    hand.click (pops[0].left, rightClick);
+    CHECK (stage.engine().getScan() == chosen);
+    CHECK (cursor (clicks[1].left) == plain);
+    CHECK (cursor (pops[0].left) == plain);
+
+    // Switched off, whatever its setting: it is the switch that is named.
+    stage.processor.setCleanerOn (Cleaner::mouth, false);
+    stage.processor.setCleanerOn (Cleaner::antiPop, false);
+    window.strip.refresh();
+    CHECK (window.strip.describeAt (clicks[1].left) == utf8 ("Bruit de bouche — laissé (module éteint)"));
+    CHECK (window.strip.describeAt (pops[0].left) == utf8 ("Pop — laissé (module éteint)"));
+}
+
+TEST_CASE ("une marque décidée à la main porte son signe", "[strip]")
+{
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+    Hand hand (window);
+
+    for (const auto kind : { scan::Kind::breath, scan::Kind::click, scan::Kind::pop })
+    {
+        INFO (nameOf (kind));
+        const float x = middleOf (window.marks (kind).back());
+        CHECK (clearPixelsAbove (window, x) == 0);
+
+        // Kept: the mark fades, its sign does not.
+        hand.click (x);
+        REQUIRE (window.marks (kind).back().choice == scan::Choice::kept);
+        CHECK (clearPixelsAbove (window, x) >= 8);
+
+        hand.click (x);
+        REQUIRE (window.marks (kind).back().choice == scan::Choice::removed);
+        CHECK (clearPixelsAbove (window, x) >= 8);
+
+        // Handed back: no sign.
+        hand.click (x, rightClick);
+        CHECK (clearPixelsAbove (window, x) == 0);
+    }
+}
+
+//==============================================================================
+// Tout auto, and the questions asked before something is forgotten.
+
+namespace
+{
+/** A click on a button, done at once: no time passes. */
+void tap (juce::Button& button)
+{
+    juce::Component& target = button;
+    const auto centre = target.getLocalBounds().toFloat().getCentre();
+    target.mouseDown (mouseEvent (target, centre, leftClick, centre));
+    target.mouseUp (mouseEvent (target, centre, leftClick, centre));
+}
+} // namespace
+
+TEST_CASE ("Tout auto : inactif sans choix, demande confirmation, rend tout à l'automatique", "[strip]")
+{
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+    Hand hand (window);
+    CHECK (window.allAuto.getButtonText() == "Tout auto");
+    CHECK_FALSE (window.allAuto.isEnabled()); // nothing was chosen
+
+    const auto breath = window.marks (scan::Kind::breath).at (0);
+    const auto pop = window.marks (scan::Kind::pop).at (0);
+    const auto numChosen = [&] { return chosenIn (*stage.engine().getScan()).size(); };
+
+    const auto chooseTwo = [&]
+    {
+        hand.click (middleOf (breath));
+        hand.click (pop.left);
+        REQUIRE (numChosen() == 2);
+    };
+
+    chooseTwo();
+    CHECK (window.allAuto.isEnabled());
+
+    // Once: a question, and the choices are still there.
+    window.press (window.allAuto);
+    CHECK (window.allAuto.getButtonText() == "Tout auto ?");
+    CHECK (numChosen() == 2);
+
+    // Twice, and not in the same breath: every noise is the settings' again.
+    pump (TakeStrip::confirmGuardMs + 50);
+    window.press (window.allAuto);
+    CHECK_FALSE (stage.engine().getScan()->hasChoices());
+    CHECK_FALSE (stage.engine().getScan()->isEmpty());
+    CHECK (window.allAuto.getButtonText() == "Tout auto");
+    CHECK_FALSE (window.allAuto.isEnabled());
+    REQUIRE (window.strip.getShownMarks().size() == 4);
+
+    for (const auto& mark : window.strip.getShownMarks())
+    {
+        CHECK (mark.full);
+        CHECK (mark.choice == scan::Choice::automatic);
+    }
+
+    // Left unanswered, the question goes away and nothing is forgotten.
+    chooseTwo();
+    const auto asked = juce::Time::getMillisecondCounter();
+    window.press (window.allAuto);
+    REQUIRE (window.allAuto.getButtonText() == "Tout auto ?");
+    REQUIRE (pumpUntil ([&] { return window.allAuto.getButtonText() == "Tout auto"; }));
+    CHECK (juce::Time::getMillisecondCounter() - asked >= (juce::uint32) TakeStrip::eraseConfirmMs - 50);
+    CHECK (numChosen() == 2);
+    CHECK (window.allAuto.isEnabled());
+
+    // One question at a time.
+    window.press (window.allAuto);
+    REQUIRE (window.allAuto.getButtonText() == "Tout auto ?");
+    window.press (window.eraseButton);
+    CHECK (window.eraseButton.getButtonText() == "Effacer ?");
+    CHECK (window.allAuto.getButtonText() == "Tout auto");
+    window.press (window.allAuto);
+    CHECK (window.allAuto.getButtonText() == "Tout auto ?");
+    CHECK (window.eraseButton.getButtonText() == "Effacer");
+    CHECK (numChosen() == 2);
+    CHECK_FALSE (stage.engine().getScan()->isEmpty());
+
+    // The question falls with the last choice.
+    hand.click (middleOf (breath), rightClick);
+    hand.click (pop.left, rightClick);
+    REQUIRE (numChosen() == 0);
+    CHECK (window.allAuto.getButtonText() == "Tout auto");
+    CHECK_FALSE (window.allAuto.isEnabled());
+}
+
+TEST_CASE ("un double-clic n'efface ni ne remet rien", "[strip]")
+{
+    CHECK (TakeStrip::confirmGuardMs == 400);
+
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+    Hand hand (window);
+    hand.click (middleOf (window.marks (scan::Kind::breath).at (0)));
+    REQUIRE (stage.engine().getScan()->hasChoices());
+
+    // Tout auto. The second click of a double-click, 100 ms after the first: nothing.
+    tap (window.allAuto);
+    CHECK (window.allAuto.getButtonText() == "Tout auto ?");
+    pump (100);
+    tap (window.allAuto);
+    CHECK (window.allAuto.getButtonText() == "Tout auto ?");
+    CHECK (stage.engine().getScan()->hasChoices());
+
+    // Half a second after the first: an answer.
+    pump (400);
+    tap (window.allAuto);
+    CHECK (window.allAuto.getButtonText() == "Tout auto");
+    CHECK_FALSE (stage.engine().getScan()->hasChoices());
+    CHECK_FALSE (stage.engine().getScan()->isEmpty());
+
+    // Effacer, the same.
+    tap (window.eraseButton);
+    CHECK (window.eraseButton.getButtonText() == "Effacer ?");
+    pump (100);
+    tap (window.eraseButton);
+    CHECK (window.eraseButton.getButtonText() == "Effacer ?");
+    CHECK_FALSE (stage.engine().getScan()->isEmpty());
+
+    pump (400);
+    tap (window.eraseButton);
+    CHECK (window.eraseButton.getButtonText() == "Effacer");
+    CHECK (stage.engine().getScan()->isEmpty());
+}
+
+//==============================================================================
+// What the strip says in words.
+
+namespace
+{
+/** An export: the host renders this stretch of the song faster than it plays. */
+void render (Stage& stage, const juce::AudioBuffer<float>& song, Play stretch)
+{
+    stage.processor.setNonRealtime (true);
+    play (stage.processor, stage.host, song, stretch);
+    stage.processor.setNonRealtime (false);
+    idle (stage.processor, stage.host, 0.1);
+}
+
+juce::Colour colourOf (const juce::Label& label)
+{
+    return label.findColour (juce::Label::textColourId);
+}
+} // namespace
+
+TEST_CASE ("la ligne du bas dit, dans l'ordre : la prise modifiée ici ; un passage perdu ; le dernier export", "[strip]")
+{
+    const auto modified = utf8 ("Prise modifiée ici : re-scanne ce passage");
+    const auto lost = utf8 ("Un passage n'a pas pu être scanné : re-scanne-le");
+
+    SECTION ("la prise modifiée passe avant le dernier export")
+    {
+        Stage stage;
+        stage.scanTheTake();
+        Window window (stage.processor);
+        const auto exported = utf8 ("Dernier export : prise reconnue à 100 %");
+
+        render (stage, stage.take.sound, whole (stage.take.sound));
+        window.strip.refresh();
+        REQUIRE (window.strip.getSummaryText() == exported);
+        CHECK (colourOf (window.summary) == theme::textDim);
+
+        // Something else where the take was scanned.
+        const auto other = otherSong();
+        play (stage.processor, stage.host, other, { 0, at (4.0) });
+        stage.engine().tick();
+        idle (stage.processor, stage.host, 0.1);
+        window.strip.refresh();
+        CHECK (window.strip.getSummaryText() == modified);
+        CHECK (window.summary.getText() == modified);
+        CHECK (colourOf (window.summary) == theme::warning);
+
+        // Further along the take, where nothing changed: the last export is what there is to say.
+        window.press (window.zoomIn);
+        window.press (window.zoomIn);
+        REQUIRE (window.strip.getViewSeconds() == Approx (2.5));
+        window.strip.scrollBy (6.5 - window.strip.getViewStartSeconds());
+        CHECK (window.strip.getSummaryText() == exported);
+        CHECK (colourOf (window.summary) == theme::textDim);
+
+        // And back over the passage.
+        window.strip.scrollBy (1.0 - window.strip.getViewStartSeconds());
+        CHECK (window.strip.getSummaryText() == modified);
+    }
+
+    SECTION ("un passage perdu passe avant le dernier export, après la prise modifiée, et s'oublie au scan suivant")
+    {
+        Stage stage;
+        stage.scanTheTake();
+        Window window (stage.processor);
+        CHECK (window.strip.getSummaryText().isEmpty());
+
+        // Further on, a long reading that nobody empties the queue of: it
+        // overflows, and the passage is given up.
+        auto longSong = quiet (170.0);
+
+        for (int i = 2; i < 17; ++i)
+            mixIn (longSong, stage.take.sound, 10.0 * i, sampleRate);
+
+        window.press (window.scanButton);
+        REQUIRE (stage.engine().isArmed());
+        play (stage.processor, stage.host, longSong, { at (20.0), at (170.0) });
+        idle (stage.processor, stage.host, 0.3);
+        REQUIRE (stage.engine().waitForDigestion (30000));
+        stage.engine().tick();
+        REQUIRE (stage.engine().hasDroppedPassage());
+        REQUIRE (stage.engine().getScan()->getPassages().size() == 1); // the take scanned first is all there is
+
+        window.strip.refresh();
+        CHECK (window.strip.getSummaryText() == lost);
+        CHECK (window.summary.getText() == lost);
+        CHECK (colourOf (window.summary) == theme::warning);
+
+        // An export after that: the lost passage is still what matters.
+        render (stage, stage.take.sound, whole (stage.take.sound));
+        REQUIRE (stage.engine().getExportSummary().known);
+        window.strip.refresh();
+        CHECK (window.strip.getSummaryText() == lost);
+
+        // Something else where the take was scanned, on show: that comes first.
+        const auto other = otherSong();
+        play (stage.processor, stage.host, other, { 0, at (4.0) });
+        stage.engine().tick();
+        idle (stage.processor, stage.host, 0.1);
+        window.strip.refresh();
+        CHECK (window.strip.getSummaryText() == modified);
+
+        // Away from it, the lost passage again.
+        window.press (window.zoomIn);
+        window.press (window.zoomIn);
+        REQUIRE (window.strip.getViewSeconds() == Approx (2.5));
+        window.strip.scrollBy (6.5 - window.strip.getViewStartSeconds());
+        CHECK (window.strip.getSummaryText() == lost);
+
+        // The next scan: the lost passage is forgotten, and the export is what is said.
+        window.press (window.scanButton);
+        REQUIRE (stage.engine().isArmed());
+        CHECK (window.strip.getSummaryText() == utf8 ("Dernier export : prise reconnue à 100 %"));
+        CHECK (colourOf (window.summary) == theme::textDim);
+        window.press (window.scanButton);
+        CHECK_FALSE (stage.engine().isArmed());
+        CHECK (window.strip.getSummaryText() == utf8 ("Dernier export : prise reconnue à 100 %"));
+    }
+}
+
+TEST_CASE ("le témoin d'un scan fait à une autre fréquence dit laquelle et quoi faire", "[strip]")
+{
+    Stage stage;
+    stage.engine().setScan (emptyTakeOf (30.0, 44100.0));
+    Window window (stage.processor);
+
+    const auto told = utf8 ("scan fait à 44,1 kHz : Efface-le pour scanner à 48 kHz");
+    CHECK (window.strip.getStatusText() == told);
+    CHECK (window.status.getText() == told);
+
+    // Scanner would do nothing, and shows it; Effacer is the way out.
+    CHECK_FALSE (window.scanButton.isEnabled());
+    CHECK (window.eraseButton.isEnabled());
+    window.press (window.scanButton);
+    CHECK_FALSE (stage.engine().isArmed());
+
+    window.press (window.eraseButton);
+    pump (TakeStrip::confirmGuardMs + 50);
+    window.press (window.eraseButton);
+    CHECK (window.strip.getStatusText() == "aucun scan");
+    CHECK (window.scanButton.isEnabled());
+
+    // The other way round: scanned at 48 kHz, in a project now at 44.1 kHz.
+    stage.scanTheTake();
+    REQUIRE (prepare (stage.processor, 2, 2, 44100.0, 512));
+    window.strip.refresh();
+    CHECK (window.strip.getStatusText() == utf8 ("scan fait à 48 kHz : Efface-le pour scanner à 44,1 kHz"));
+    CHECK_FALSE (window.scanButton.isEnabled());
+
+    // Back at the scan's rate, all is as it was.
+    REQUIRE (prepare (stage.processor, 2, 2, sampleRate, 512));
+    window.strip.refresh();
+    CHECK (window.strip.getStatusText() == utf8 ("à l'arrêt"));
+    CHECK (window.scanButton.isEnabled());
+}
+
+TEST_CASE ("un rendu à une autre fréquence le dit", "[strip]")
+{
+    Stage stage;
+    stage.scanTheTake();
+    Window window (stage.processor);
+
+    // The host renders at 44.1 kHz a project scanned at 48.
+    REQUIRE (prepare (stage.processor, 2, 2, 44100.0, 512));
+    render (stage, stage.take.sound, whole (stage.take.sound));
+    window.strip.refresh();
+
+    const auto told = utf8 ("Dernier export : fait à 44,1 kHz, le scan est à 48 kHz — traité comme en Live");
+    CHECK (window.strip.getSummaryText() == told);
+    CHECK (window.summary.getText() == told);
+    CHECK (colourOf (window.summary) == theme::warning);
 }

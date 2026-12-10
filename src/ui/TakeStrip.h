@@ -5,7 +5,9 @@
 #include "scan/Engine.h"
 #include "scan/Scan.h"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -15,10 +17,18 @@
     noise, a line topped by a square for a pop; full when its module takes
     it at the settings in place, faint when it is left alone.
 
-    Above the lane: Scanner, what the plugin is doing, the scale of the lane
-    and Effacer. Under it: what the last export made of the take.
+    A click on a mark decides for its noise, whatever the settings say:
+    one that was going is kept, one that was left is removed. A right
+    click - or Ctrl, or Alt, with a click - hands it back to the settings,
+    and Tout auto does so for the whole take. A mark decided by hand
+    carries a clear dot. A mark whose module is switched off, or set to
+    nothing, takes no click.
 
-    Nothing here changes the sound, and a click on a mark does nothing yet.
+    Above the lane: Scanner, what the plugin is doing, the scale of the
+    lane, Tout auto and Effacer. Under it, what most needs saying: a passage
+    on show that is no longer the take, a passage that could not be
+    scanned, or what the last export made of the take.
+
     Component ID "takeStrip". */
 class TakeStrip final : public juce::Component,
                         public juce::TooltipClient
@@ -45,12 +55,24 @@ public:
         scan::Kind kind = scan::Kind::breath;
         float left = 0.0f, right = 0.0f;
         bool full = false;
+        scan::Choice choice = scan::Choice::automatic; // what was decided by hand for it
+        std::int64_t start = 0;                        // where its noise starts in the song, in samples
     };
 
     std::vector<ShownMark> getShownMarks() const;
 
     /** What the tooltip says at this place of the lane; empty where there is no mark. */
     juce::String describeAt (float x) const;
+
+    /** What a click at this place of the lane does. On a mark whose module
+        is in play: a noise that was going is kept, one that was left is
+        removed, and that is a choice made by hand from then on; with
+        `handBack` - the right button, Ctrl or Alt - the noise is given
+        back to the settings. Anywhere else: nothing.
+        The mark is the one the tooltip speaks of: a line within 6 pixels,
+        the closest; failing that a range, taken for 12 pixels wide when it
+        is narrower. */
+    void clickAt (float x, bool handBack);
 
     double getViewStartSeconds() const noexcept { return viewStart; }
     double getViewSeconds() const noexcept { return viewSeconds; }
@@ -65,8 +87,12 @@ public:
     /** Moves the view along the song; the playback takes it back. */
     void scrollBy (double seconds);
 
-    /** How long "Effacer ?" waits for its second click. */
+    /** How long "Effacer ?" and "Tout auto ?" wait for their second click... */
     static constexpr int eraseConfirmMs = 3000;
+
+    /** ...which is not that of a double-click: it answers from this long
+        after the first. */
+    static constexpr int confirmGuardMs = 400;
 
     //==========================================================================
     juce::String getTooltip() override;
@@ -74,6 +100,9 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent& event) override;
     void mouseDrag (const juce::MouseEvent& event) override;
+    void mouseUp (const juce::MouseEvent& event) override;
+    void mouseMove (const juce::MouseEvent& event) override;
+    void mouseExit (const juce::MouseEvent& event) override;
     void mouseWheelMove (const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
 
 private:
@@ -89,8 +118,11 @@ private:
         std::vector<std::pair<double, double>> changed;    // seconds of the song
         scan::CleanerSettings settings;
         double viewStart = 0.0, viewSeconds = 0.0;
-        bool confirming = false;                           // "Effacer ?"
+        double rate = 0.0;                                 // the plugin's sample rate
+        bool erasing = false, handingBack = false;         // "Effacer ?", "Tout auto ?"
+        bool dropped = false;                              // a passage could not be scanned
         juce::String exported;                             // what the last export made of the take
+        bool exportWentWrong = false;                      // ...which asks something of the user
 
         bool operator== (const Shown& other) const noexcept;
     };
@@ -101,6 +133,17 @@ private:
     bool canWiden() const noexcept;
     void scanClicked();
     void eraseClicked();
+    void allAutoClicked();
+
+    /** What a button asks before it forgets something. */
+    struct Question
+    {
+        bool isAsked() const noexcept { return until != 0; }
+        juce::uint32 askedAt = 0, until = 0; // until 0: nothing is asked
+    };
+
+    static bool confirms (Question& question, Question& other);
+    std::optional<ShownMark> markAt (float x) const;
 
     double takeStart() const noexcept;
     double takeEnd() const noexcept;
@@ -114,15 +157,16 @@ private:
 
     LaVoixProcessor& owner;
 
-    juce::TextButton scanButton, eraseButton, zoomOut, zoomIn;
+    juce::TextButton scanButton, eraseButton, allAuto, zoomOut, zoomIn;
     juce::Label status, scale, summary;
     juce::Component lane;
 
     Shown shown;
     bool started = false, following = false;
     double viewStart = 0.0, viewSeconds = 0.0;
-    juce::uint32 confirmUntil = 0; // 0: no question pending
+    Question eraseQuestion, autoQuestion;
     double dragStart = 0.0;
+    bool scrolled = false, handsBack = false; // since the mouse button went down
 
     juce::String statusText, summaryText, hintText;
     juce::Colour statusColour;
