@@ -68,6 +68,11 @@ struct Take
     static constexpr double clickOnNoteAt = 7.90, clickAloneAt = 8.70, clickLength = 0.004;
     static constexpr double length = 9.20;
 
+    /** Another take: a breath, the first word 0.6 s after it begins, and
+        the room heard from the very first sample. */
+    static constexpr double leadingBreathAt = 0.30, firstWordAt = 0.90, wordsEndAt = 6.70;
+    static Take withLeadingBreath (float roomDbfs = -60.0f);
+
     juce::AudioBuffer<float> sound; // one channel; `length`, then the time for all of it to come out
 };
 
@@ -88,6 +93,19 @@ inline Take makeTake()
     mixIn (take.sound, breathUnderTheVoice (Take::breathLength), Take::breathAt, rate);
     mixIn (take.sound, synthClick (rate, Take::clickLength, 4500.0, 0.2f), Take::clickOnNoteAt, rate);
     mixIn (take.sound, synthClick (rate, Take::clickLength, 3000.0, 0.2f, 2), Take::clickAloneAt, rate);
+    return take;
+}
+
+inline Take Take::withLeadingBreath (float roomDbfs)
+{
+    constexpr double rate = detail::takeRate;
+
+    // The phrase's first note starts a tenth of a second into it.
+    Take take;
+    take.sound = quiet (wordsEndAt + 0.5);
+    mixIn (take.sound, demoPhrase(), firstWordAt - 0.10, rate);
+    addRoom (take.sound, roomDbfs);
+    mixIn (take.sound, breathUnderTheVoice (breathLength), leadingBreathAt, rate);
     return take;
 }
 } // namespace testing

@@ -69,9 +69,13 @@ void Engine::prepare (double newSampleRate, const CaptureFormat& format)
 
     captured = unpublished = running = 0;
     room = roomFor (*handover.latest());
-    lastPosition = -1;
     nextPosition = exportPosition = 0;
     wasPlaying = wasListening = wasRendering = false;
+    lastHostPosition = -1;
+    hostWasPlaying = stuck = pathRestarted = false;
+    capturedUpTo = notCaptured;
+    hissTold = false;
+    serialSeen = noTake; // whatever was said of the take so far was said in the old format
 
     playing.store (false);
     unlocated.store (false);
@@ -269,8 +273,55 @@ void Engine::addToExport (const Tally& tally) noexcept
     exportOutside.fetch_add (tally.outside, std::memory_order_relaxed);
 }
 
-void Engine::process (const float* const* channels, int numChannels, int numSamples, std::int64_t inputTime,
-                      const Transport& transport, bool realtime, float sibilantHz) noexcept
+/** A verdict has fallen. Where the take is recognised at its place, the
+    cleaners are told what the scan remembers of the cell - and of the bit
+    of a cell the reading began with, when this is its first whole cell.
+    Returns whether they were told. */
+bool Engine::tell (const Scan& scan, Recognizer::Judged judged) noexcept
+{
+    if (judged.verdict != Verdict::recognised || orders == nullptr)
+        return false;
+
+    const std::int64_t length = fingerprinter.getCellSamples();
+    std::int64_t first = judged.cell * length;
+    const std::int64_t last = first + length - 1;
+
+    if (first > readingStart && first - readingStart <= length)
+        first = readingStart;
+
+    // Nothing of what was being scanned: while a scan is made, the sound
+    // is the Live's.
+    if (first < capturedUpTo)
+        return false;
+
+    replay (scan, first, last, readingOffset, sensitivitiesThen[(size_t) (judged.cell & (sensitivitiesKept - 1))], *orders);
+
+    if (! hissTold)
+    {
+        // An analysis that has not heard this voice yet starts from where the scan heard it hiss.
+        hissTold = true;
+
+        if (const auto* passage = scan.passageAt (judged.cell))
+            orders->voiceHisses (passage->sibilantHz);
+    }
+
+    return true;
+}
+
+/** The reading ended after `lastCell`, which was recognised: the bit of a
+    cell that followed goes with it, if it lies in the same passage. */
+void Engine::tellEnd (const Scan& scan, std::int64_t lastCell) noexcept
+{
+    const std::int64_t length = fingerprinter.getCellSamples();
+    const std::int64_t first = (lastCell + 1) * length, last = nextPosition - 1;
+
+    if (last < first || last - first >= length || scan.passageAt (lastCell + 1) != scan.passageAt (lastCell))
+        return;
+
+    replay (scan, first, last, readingOffset, sensitivitiesThen[(size_t) (lastCell & (sensitivitiesKept - 1))], *orders);
+}
+
+void Engine::hostBlock (const Transport& transport, int numSamples) noexcept
 {
     blocksSeen.fetch_add (1, std::memory_order_relaxed);
 
@@ -279,20 +330,39 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
 
     lastBlockSamples.store (numSamples, std::memory_order_relaxed);
 
+    // A host that says it plays and does not move does not say where it is.
+    const bool hasPlace = transport.hasPosition && transport.position >= 0;
+    stuck = hostWasPlaying && transport.playing && hasPlace && transport.position == lastHostPosition;
+    hostWasPlaying = transport.playing;
+    lastHostPosition = hasPlace ? transport.position : -1;
+}
+
+void Engine::process (const float* const* channels, int numChannels, int numSamples, std::int64_t inputTime,
+                      const Transport& transport, bool realtime, float sibilantHz, const Sensitivities& now) noexcept
+{
+    if (numSamples <= 0)
+        return;
+
     const Scan& scan = handover.read();
 
     if (handover.getTakeCount() != takesSeen)
     {
-        // Another scan: nothing said so far holds.
         takesSeen = handover.getTakeCount();
-        recognizer.forget();
-        lastVerdict.store ((int) Verdict::none, std::memory_order_relaxed);
-        shiftKnown.store (false, std::memory_order_relaxed);
-        shiftSamples.store (0, std::memory_order_relaxed);
 
-        Event marker {};
-        marker.type = Event::Type::reset;
-        verdicts.push (marker);
+        if (scan.getTakeSerial() != serialSeen)
+        {
+            // Another take: nothing said so far holds. (The same take with
+            // other choices made by hand: everything does.)
+            serialSeen = scan.getTakeSerial();
+            recognizer.forget();
+            lastVerdict.store ((int) Verdict::none, std::memory_order_relaxed);
+            shiftKnown.store (false, std::memory_order_relaxed);
+            shiftSamples.store (0, std::memory_order_relaxed);
+
+            Event marker {};
+            marker.type = Event::Type::reset;
+            verdicts.push (marker);
+        }
 
         // What it may still take; of what was kept, only what is being
         // kept right now can be missing from it.
@@ -300,33 +370,43 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
         unpublished = running;
     }
 
-    // Where the block lies in the song. A host that says it plays and does
-    // not move does not say where it is.
+    // Where the piece lies in the song.
     const bool hasPlace = transport.hasPosition && transport.position >= 0;
-    const bool stuck = wasPlaying && transport.playing && hasPlace && transport.position == lastPosition;
     const bool located = transport.playing && hasPlace && ! stuck;
     const bool inScanMode = scanMode.load (std::memory_order_relaxed);
     const bool listening = inScanMode && located;
     const bool jumped = listening && wasListening && transport.position != nextPosition;
 
+    // The path started its time again: what was heard before is gone from
+    // it, and nothing more can be said of it.
+    const bool restarted = pathRestarted;
+    pathRestarted = false;
+
     // The reading that was going on ends here: its last cells are judged
     // with what they had, and counted with the reading they belong to.
-    if (wasListening && (jumped || ! listening))
+    if (wasListening && (jumped || restarted || ! listening))
     {
         if (inScanMode)
         {
             Recognizer::Judged last[Recognizer::lookAheadCells];
             const int count = recognizer.finish (last);
             Tally tally;
+            bool lastWasTold = false;
 
             for (int i = 0; i < count; ++i)
+            {
                 say (last[i], tally);
+                lastWasTold = ! restarted && tell (scan, last[i]);
+            }
+
+            if (lastWasTold)
+                tellEnd (scan, last[count - 1].cell);
 
             if (wasRendering)
                 addToExport (tally);
         }
 
-        if (jumped)
+        if (listening)
         {
             // A new reading of the take.
             recognizer.reset();
@@ -352,6 +432,15 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
         unpublished = running;
     }
 
+    if (listening && (! wasListening || jumped || restarted))
+    {
+        // A reading begins: from here on the song and the path's time go together.
+        readingOffset = inputTime - transport.position;
+        readingStart = transport.position;
+        capturedUpTo = notCaptured;
+        hissTold = false;
+    }
+
     bool capture = inScanMode && realtime && located && armed.load (std::memory_order_relaxed);
 
     if (capture && numSamples > room - unpublished)
@@ -371,6 +460,7 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
         captured += numSamples;
         unpublished += numSamples;
         running += numSamples;
+        capturedUpTo = transport.position + numSamples;
     }
     else
     {
@@ -409,10 +499,20 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
 
         fingerprinter.push (channels, numChannels, numSamples, transport.position, [&] (std::int64_t subCell)
         {
-            if (subCell % subCellsPerCell == subCellsPerCell - 1 && fingerprinter.hasCellEndingAt (subCell))
-                recorder.cell (subCell / subCellsPerCell, fingerprinter.cellEndingAt (subCell));
+            if (subCell % subCellsPerCell == subCellsPerCell - 1)
+            {
+                const std::int64_t cell = subCell / subCellsPerCell;
 
-            say (recognizer.push (fingerprinter, subCell, scan), tally);
+                // What the Sensibilités were when the cell came in: asked for when its verdict falls.
+                sensitivitiesThen[(size_t) (cell & (sensitivitiesKept - 1))] = now;
+
+                if (fingerprinter.hasCellEndingAt (subCell))
+                    recorder.cell (cell, fingerprinter.cellEndingAt (subCell));
+            }
+
+            const auto judged = recognizer.push (fingerprinter, subCell, scan);
+            say (judged, tally);
+            tell (scan, judged);
         });
 
         nextPosition = transport.position + numSamples;
@@ -434,7 +534,6 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
     wasListening = listening;
     wasPlaying = transport.playing;
     wasRendering = rendering;
-    lastPosition = hasPlace ? transport.position : -1;
 
     playing.store (transport.playing, std::memory_order_relaxed);
     unlocated.store (transport.playing && ! located, std::memory_order_relaxed);

@@ -4,12 +4,15 @@
 #include "Fingerprint.h"
 #include "Handover.h"
 #include "Recognizer.h"
+#include "Replay.h"
 #include "Scan.h"
 
 #include <juce_core/juce_core.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -42,7 +45,8 @@ struct Summary
 
 /** The Scan mode inside the plugin: listens to the take while the host
     plays it, keeps what was found in a scan, and tells whether what is
-    played later is that take. It never touches the sound. */
+    played later is that take. It never touches the sound itself: where
+    the take is recognised, it tells the cleaners what the scan remembers. */
 class Engine
 {
 public:
@@ -122,13 +126,37 @@ public:
     CleanerFindings& getFindings() noexcept { return recorder; }
 
     /** The path was reset: its input time starts again from zero. */
-    void pathWasReset() noexcept { recorder.pathWasReset(); }
+    void pathWasReset() noexcept
+    {
+        recorder.pathWasReset();
+        pathRestarted = true;
+    }
 
-    /** Before the path works on a block: the sound as it goes in, the
-        path's input time, where the host is, whether it plays for the ear
-        (and not for a render), and where the hiss of the voice lies. */
+    /** Whether process() listens for the take. */
+    bool isScanMode() const noexcept { return scanMode.load (std::memory_order_relaxed); }
+
+    /** Once for each block the host hands over, before process(): where
+        the host says it is when the block begins, and how long the block
+        is. process() may then take the block in several pieces. */
+    void hostBlock (const Transport& transport, int numSamples) noexcept;
+
+    /** Where the cleaners are told what the scan remembers of the sound
+        that waits in the path. */
+    void setOrders (CleanerOrders* newOrders) noexcept { orders = newOrders; }
+
+    /** Before the path works on a piece of a block: the sound as it goes
+        in, the path's input time, where the host is at the first sample of
+        the piece, whether it plays for the ear (and not for a render),
+        where the hiss of the voice lies, and what the Sensibilités are for
+        the sound that comes in now.
+
+        Where the take is recognised at its place, the cleaners are told
+        what the scan remembers of it: a tenth of a second after the sound
+        came in, while it still waits in the path. The path must not be
+        handed more than a few milliseconds of sound between two calls, or
+        it would work on sound nothing was said of yet. */
     void process (const float* const* channels, int numChannels, int numSamples, std::int64_t inputTime,
-                  const Transport& transport, bool realtime, float sibilantHz) noexcept;
+                  const Transport& transport, bool realtime, float sibilantHz, const Sensitivities& now) noexcept;
 
 private:
     struct Tally
@@ -136,10 +164,16 @@ private:
         int recognised = 0, changed = 0, outside = 0;
     };
 
+    static constexpr int sensitivitiesKept = 16; // cells: more than a verdict waits for
+    static constexpr std::int64_t notCaptured = std::numeric_limits<std::int64_t>::min();
+    static constexpr std::uint64_t noTake = std::numeric_limits<std::uint64_t>::max();
+
     void publish (const Finished& finished);
     void scanHasChanged();
     void note (std::int64_t cell, Verdict verdict);
     void say (Recognizer::Judged judged, Tally& tally) noexcept;
+    bool tell (const Scan& scan, Recognizer::Judged judged) noexcept;
+    void tellEnd (const Scan& scan, std::int64_t lastCell) noexcept;
     void addToExport (const Tally& tally) noexcept;
     void clearExport() noexcept;
     void forgetDropped() noexcept;
@@ -171,17 +205,29 @@ private:
     std::atomic<double> exportRenderRate { 0.0 }, exportScanRate { 0.0 };
 
     // The audio thread's own
+    CleanerOrders* orders = nullptr;
     Fingerprinter fingerprinter;
     Recognizer recognizer;
     std::uint32_t takesSeen = 0, armsSeen = 0;
+    std::uint64_t serialSeen = noTake; // of the take that is being recognised
     std::int64_t captured = 0;      // samples kept since Scanner was pressed
     std::int64_t room = 0;          // samples the scan in hand may still take
     std::int64_t unpublished = 0;   // samples kept that the scan in hand does not hold yet
     std::int64_t running = 0;       // samples kept in a row, up to now
-    std::int64_t lastPosition = -1; // where the block before said it was; -1: it did not say
-    std::int64_t nextPosition = 0;  // where the block that follows the last one listened to begins
+    std::int64_t nextPosition = 0;  // where the piece that follows the last one listened to begins
     std::int64_t exportPosition = 0;
     bool wasPlaying = false, wasListening = false, wasRendering = false;
+
+    // The host's blocks
+    std::int64_t lastHostPosition = -1; // where the block before said it was; -1: it did not say
+    bool hostWasPlaying = false, stuck = false, pathRestarted = false;
+
+    // The reading in progress, for what the cleaners are told of it
+    std::int64_t readingOffset = 0;                     // the path's input time, less the position in the song
+    std::int64_t readingStart = 0;                      // where it began in the song
+    std::int64_t capturedUpTo = notCaptured;            // the end of what was scanned of it
+    std::array<Sensitivities, sensitivitiesKept> sensitivitiesThen {}; // what they were when each of the last cells came in
+    bool hissTold = false;
 
     // The window's
     mutable juce::CriticalSection spansLock; // the cells below, and the reading end of `verdicts`

@@ -12,6 +12,10 @@ struct FakeHost final : juce::AudioPlayHead
     std::int64_t position = 0; // of the first sample of the next block
     bool playing = false, givesPosition = true;
 
+    /** Whether a block ends where the song loops, as most hosts make it.
+        One that does not lets the loop fall inside a block. */
+    bool splitsAtLoop = true;
+
     juce::Optional<PositionInfo> getPosition() const override
     {
         PositionInfo info;

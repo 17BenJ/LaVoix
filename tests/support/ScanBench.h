@@ -400,20 +400,115 @@ inline juce::AudioBuffer<float> play (LaVoixProcessor& processor, FakeHost& host
     return output;
 }
 
-/** The host stopped, where it is: the plugin is handed silence. */
-inline void idle (LaVoixProcessor& processor, FakeHost& host, double seconds)
+/** What the plugin gives out when the host plays `song[loop.from, loop.to[`
+    `turns` times in a row, then goes straight on to `until`. A host that
+    splits its blocks where the song loops hands a short one there. One that
+    does not (FakeHost::splitsAtLoop) lets the loop fall inside a block: the
+    end of the loop, then its beginning, and all it says is where the block
+    starts. */
+inline juce::AudioBuffer<float> playLoop (LaVoixProcessor& processor, FakeHost& host, const juce::AudioBuffer<float>& song,
+                                          Play loop, int turns, std::int64_t until, const std::vector<int>& blocks = { 512 },
+                                          const std::function<void (int)>& beforeBlock = nullptr)
 {
-    const int channels = juce::jmax (processor.getTotalNumInputChannels(), processor.getTotalNumOutputChannels());
+    const int outputs = processor.getTotalNumOutputChannels();
+    const int channels = juce::jmax (processor.getTotalNumInputChannels(), outputs);
+    const std::int64_t total = (loop.to - loop.from) * turns + juce::jmax (std::int64_t (0), until - loop.to);
+
+    juce::AudioBuffer<float> output (outputs, (int) total);
+    juce::AudioBuffer<float> block;
+    juce::MidiBuffer midi;
+    processor.setPlayHead (&host);
+    host.playing = true;
+
+    std::int64_t position = loop.from;
+    int jumpsLeft = turns - 1;
+    size_t turn = 0;
+
+    for (std::int64_t done = 0; done < total;)
+    {
+        auto length = juce::jmin ((std::int64_t) blocks[turn % blocks.size()], total - done);
+
+        if (host.splitsAtLoop && jumpsLeft > 0)
+            length = juce::jmin (length, loop.to - position);
+
+        block.setSize (channels, (int) length, false, false, true);
+        block.clear();
+        host.position = position;
+
+        for (int i = 0; i < (int) length; ++i)
+        {
+            if (position >= 0 && position < song.getNumSamples())
+                for (int ch = 0; ch < channels; ++ch)
+                    block.setSample (ch, i, song.getSample (0, (int) position));
+
+            if (++position == loop.to && jumpsLeft > 0)
+            {
+                position = loop.from;
+                --jumpsLeft;
+            }
+        }
+
+        if (beforeBlock != nullptr)
+            beforeBlock ((int) turn);
+
+        processor.processBlock (block, midi);
+
+        for (int ch = 0; ch < outputs; ++ch)
+            output.copyFrom (ch, (int) done, block, ch, 0, (int) length);
+
+        done += length;
+        ++turn;
+    }
+
+    host.position = position;
+    return output;
+}
+
+/** The song as a host that loops hands it over: `song[loop.from, loop.to[`
+    `turns` times in a row, then straight on to `until`. */
+inline juce::AudioBuffer<float> looped (const juce::AudioBuffer<float>& song, Play loop, int turns, std::int64_t until)
+{
+    const std::int64_t length = loop.to - loop.from;
+    const std::int64_t total = length * turns + juce::jmax (std::int64_t (0), until - loop.to);
+    juce::AudioBuffer<float> stream (1, (int) total);
+    stream.clear();
+
+    for (std::int64_t i = 0; i < total; ++i)
+    {
+        const std::int64_t position = i < length * turns ? loop.from + i % length : loop.to + (i - length * turns);
+
+        if (position >= 0 && position < song.getNumSamples())
+            stream.setSample (0, (int) i, song.getSample (0, (int) position));
+    }
+
+    return stream;
+}
+
+/** The host stopped, where it is: the plugin is handed silence. What
+    comes out meanwhile is returned. */
+inline juce::AudioBuffer<float> idle (LaVoixProcessor& processor, FakeHost& host, double seconds)
+{
+    const int outputs = processor.getTotalNumOutputChannels();
+    const int channels = juce::jmax (processor.getTotalNumInputChannels(), outputs);
+    const auto total = (std::int64_t) std::llround (seconds * processor.getSampleRate());
+    const int numBlocks = (int) ((total + 511) / 512);
+
+    juce::AudioBuffer<float> output (outputs, numBlocks * 512);
     juce::AudioBuffer<float> block (channels, 512);
     juce::MidiBuffer midi;
     processor.setPlayHead (&host);
     host.playing = false;
 
-    for (auto left = (std::int64_t) std::llround (seconds * processor.getSampleRate()); left > 0; left -= 512)
+    for (int i = 0; i < numBlocks; ++i)
     {
         block.clear();
         processor.processBlock (block, midi);
+
+        for (int ch = 0; ch < outputs; ++ch)
+            output.copyFrom (ch, i * 512, block, ch, 0, 512);
     }
+
+    return output;
 }
 
 /** Scan mode, Scanner, the host plays the stretch and stops; then the time

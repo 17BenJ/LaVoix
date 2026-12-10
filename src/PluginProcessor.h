@@ -210,6 +210,11 @@ private:
     SignalPath signalPath;
     scan::Engine scanEngine;
 
+    // In Scan mode the engine and the path take a block by pieces of this
+    // many samples at most (5 ms): see process().
+    static constexpr int maxScanChannels = 2;
+    int scanSliceSamples = 240;
+
     // The settings the audio thread reads at every block, looked up once.
     struct VoiceValues
     {

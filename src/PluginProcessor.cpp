@@ -81,8 +81,10 @@ LaVoixProcessor::LaVoixProcessor()
     voice.formantOn = state.getRawParameterValue (ParamIDs::fmtOn);
     voice.formantShift = state.getRawParameterValue (ParamIDs::fmtShift);
 
-    // What the cleaners find is told to the Scan mode, which keeps it while it scans.
+    // What the cleaners find is told to the Scan mode, which keeps it while
+    // it scans; and what it has kept, it tells them when the take comes by.
     signalPath.setFindings (&scanEngine.getFindings());
+    scanEngine.setOrders (&signalPath.getOrders());
 
     startTimerHz (lockWatchHz);
 }
@@ -118,6 +120,7 @@ void LaVoixProcessor::prepareToPlay (double sampleRate, int)
     format.popInterval = signalPath.getPopInterval();
     format.findingsDelay = signalPath.getFindingsDelaySamples();
     scanEngine.prepare (sampleRate, format);
+    scanSliceSamples = juce::jmax (1, scan::cellSamples (sampleRate) / 2);
 }
 
 void LaVoixProcessor::releaseResources()
@@ -199,10 +202,6 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
 
     inputMeter.pushPeak (inputPeakThen.push (inputPeak, clock, numSamples));
 
-    // The Scan mode listens to what goes in. It changes nothing of it.
-    scanEngine.process (buffer.getArrayOfReadPointers(), numChannels, numSamples, signalPath.getInputTime(),
-                        readTransport(), ! isNonRealtime(), signalPath.getSibilantFrequencyHz());
-
     SignalPath::Settings settings;
     settings.deEsserOn = ! bypassed && voice.deEsserOn->load() > 0.5f;
     settings.deEsserListen = voice.deEsserListen->load() > 0.5f;
@@ -248,7 +247,47 @@ void LaVoixProcessor::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
     settings.formantOn = ! bypassed && voice.formantOn->load() > 0.5f;
     settings.formantSemitones = voice.formantShift->load();
 
-    signalPath.process (buffer.getArrayOfWritePointers(), numChannels, numSamples, settings);
+    // The Scan mode listens to what goes in, before the path works on it.
+    const auto transport = readTransport();
+    const scan::Sensitivities sensitivities { settings.mouthSensitivity, settings.breathSensitivity };
+    scanEngine.hostBlock (transport, numSamples);
+
+    if (scanEngine.isScanMode() && numChannels <= maxScanChannels)
+    {
+        // What the scan remembers of the take is told to the cleaners a
+        // tenth of a second after the sound came in, and they work on it
+        // 40 ms later: the block is taken a few milliseconds at a time, so
+        // that nothing is worked on before it was spoken of, however long
+        // the host's blocks.
+        for (int done = 0; done < numSamples;)
+        {
+            const int length = juce::jmin (scanSliceSamples, numSamples - done);
+            const float* in[maxScanChannels] = {};
+            float* out[maxScanChannels] = {};
+
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                in[ch] = buffer.getReadPointer (ch, done);
+                out[ch] = buffer.getWritePointer (ch, done);
+            }
+
+            auto here = transport;
+
+            if (here.playing && here.hasPosition)
+                here.position += done;
+
+            scanEngine.process (in, numChannels, length, signalPath.getInputTime(), here, forTheEar,
+                                signalPath.getSibilantFrequencyHz(), sensitivities);
+            signalPath.process (out, numChannels, length, settings);
+            done += length;
+        }
+    }
+    else
+    {
+        scanEngine.process (buffer.getArrayOfReadPointers(), numChannels, numSamples, signalPath.getInputTime(), transport,
+                            forTheEar, signalPath.getSibilantFrequencyHz(), sensitivities);
+        signalPath.process (buffer.getArrayOfWritePointers(), numChannels, numSamples, settings);
+    }
 
     // The output gain set now is for the sound that comes in now: what
     // comes out now gets the gain of when it came in.

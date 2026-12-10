@@ -508,14 +508,22 @@ TEST_CASE ("le son ne change pas", "[scanmode]")
     const auto reference = evening (live, false, nullptr);
     REQUIRE (reference.first.getMagnitude (0, reference.first.getNumSamples()) > 0.01f);
 
-    SECTION ("pendant le scan, la prise reconnue, la prise modifiée")
+    SECTION ("pendant le scan, et quand ce n'est pas la prise")
     {
         Plugin plugin;
         const auto heard = evening (plugin, true, nullptr);
         CHECK_FALSE (plugin.engine().getScan()->isEmpty());
         CHECK (sameSound (heard.first, reference.first));
-        CHECK (sameSound (heard.second, reference.second));
         CHECK (sameSound (heard.third, reference.third));
+
+        // The take, once recognised, is replayed: the cleaners do what the
+        // scan remembers. That is what the Live does here too, but not bit
+        // for bit: how close is the business of the replay's own tests.
+        REQUIRE (heard.second.getNumSamples() == reference.second.getNumSamples());
+
+        for (int ch = 0; ch < reference.second.getNumChannels(); ++ch)
+            CHECK (std::abs (levelDb (heard.second.getReadPointer (ch), heard.second.getNumSamples())
+                             - levelDb (reference.second.getReadPointer (ch), reference.second.getNumSamples())) < 0.1);
     }
 
     SECTION ("en changeant de mode tous les 50 blocs, Scanner avec")
@@ -1553,6 +1561,35 @@ TEST_CASE ("aucune allocation pendant le scan, la comparaison, et au bloc où un
     run (&late, blocksInTake);
 
     CHECK (allocations == 0);
+}
+
+TEST_CASE ("le de-esser part de la place des sifflantes du scan", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin scanning;
+    REQUIRE (scanWithPlugin (scanning.processor, scanning.host, take.sound, whole (take.sound)));
+
+    // The scan as it is, but for the place where the voice hisses.
+    auto passages = scanning.engine().getScan()->getPassages();
+    REQUIRE (passages.size() == 1);
+    passages[0].sibilantHz = 7300.0f;
+
+    // A plugin that has heard nothing of the voice: the analysis is where it starts.
+    Plugin fresh;
+    const float atStart = fresh.processor.getSignalPath().getSibilantFrequencyHz();
+    REQUIRE (std::abs (atStart - 7300.0f) > 500.0f);
+    fresh.processor.setMode (Mode::scan);
+    fresh.engine().setScan (scan::Scan (sampleRate, passages));
+
+    // A reading started in the middle of the held note, where nothing hisses.
+    play (fresh.processor, fresh.host, take.sound, { at (7.55), at (7.75) });
+    CHECK (std::abs (fresh.processor.getSignalPath().getSibilantFrequencyHz() - 7300.0f) < 1.0f);
+
+    // In Live, nothing of the sort.
+    Plugin inLive;
+    inLive.engine().setScan (scan::Scan (sampleRate, passages));
+    play (inLive.processor, inLive.host, take.sound, { at (7.55), at (7.75) });
+    CHECK (juce::exactlyEqual (inLive.processor.getSignalPath().getSibilantFrequencyHz(), atStart));
 }
 
 #ifdef NDEBUG
