@@ -1601,7 +1601,7 @@ TEST_CASE ("la notice dit l'étape", "[editor]")
     auto& notice = require<juce::Label> (*editor, "stageNotice");
 
     // The first two numbers of the version, then where the plugin stands.
-    CHECK (juce::String (buildInfo::version()) == "0.5.0");
+    CHECK (juce::String (buildInfo::version()) == "0.5.1");
     CHECK (notice.getText() == utf8 ("v0.5 · étape 5 sur 7"));
 
     // Fully shown, and clear of the build code to its right.

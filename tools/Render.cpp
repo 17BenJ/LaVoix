@@ -18,10 +18,12 @@
 // popOn= breathOn= mouthOn= (0 or 1), breathSens= (0 to 100), and
 // popListen= breathListen= mouthListen= (0 or 1).
 //
-// "--scan" then tries the Scan mode on the same sound: a host that says where
-// it plays has the plugin scan it once, and plays it again as an export - as
-// it is, 6 dB louder, and 50 ms late. What the plugin found and how much of
-// the sound it recognised each time is printed.
+// "--scan" then renders the same sound in Scan mode: a host that says where
+// it plays has the plugin scan it once (its first channel, and the 0.2 s of
+// silence that follow it), then plays it again as an export. That export is
+// what the output file holds in the end - the measures printed above it stay
+// those of the Live mode. What the plugin found and how much of the sound it
+// recognised is printed, and again for the sound 6 dB louder and 50 ms late.
 //
 // Exit code: 0 when all went well, 1 for a file that cannot be read or
 // written (or a scan that does not come), 2 for a setting or a preset that
@@ -442,14 +444,16 @@ int main (int argc, char* argv[])
     if (scanAsked)
     {
         // The Scan mode as a host makes the plugin live it: the sound starts
-        // where the song does; it is scanned once, then played again.
-        juce::AudioBuffer<float> song (1, length);
+        // where the song does, and silence follows it for as long as the
+        // plugin is late; all of that is scanned once, then played again.
+        juce::AudioBuffer<float> song (1, length + latency);
+        song.clear();
         song.copyFrom (0, 0, input.samples, 0, 0, length);
 
         processor.prepareToPlay (input.sampleRate, blockSize);
         auto& engine = processor.getScanEngine();
 
-        if (! testing::scanWithPlugin (processor, host, song, { 0, length }) || engine.getScan()->isEmpty())
+        if (! testing::scanWithPlugin (processor, host, song, { 0, length + latency }) || engine.getScan()->isEmpty())
         {
             std::cerr << text ("le scan n'a pas abouti\n");
             return 1;
@@ -474,16 +478,32 @@ int main (int argc, char* argv[])
                   << " ko/min)\n";
 
         // Played as an export, which counts what it recognises.
+        juce::AudioBuffer<float> heard;
+
         const auto exported = [&] (const juce::AudioBuffer<float>& played)
         {
             processor.setNonRealtime (true);
-            testing::play (processor, host, played, { 0, played.getNumSamples() });
+            heard = testing::play (processor, host, played, { 0, played.getNumSamples() });
             processor.setNonRealtime (false);
             testing::idle (processor, host, 0.1);
             return engine.getExportSummary();
         };
 
-        std::cout << text ("relecture : prise reconnue à ") << exported (song).recognised << " %\n";
+        // The take as the Scan mode renders it: that is what the output file
+        // holds from here on, lined up with the input like the Live render.
+        const auto inScan = exported (song);
+
+        for (int ch = 0; ch < channels; ++ch)
+            output.samples.copyFrom (ch, 0, heard, ch, latency, length);
+
+        if (! writeWav (outputFile, output))
+        {
+            std::cerr << text ("impossible d'écrire ") << outputFile.getFullPathName() << "\n";
+            return 1;
+        }
+
+        std::cout << text ("rendu en mode Scan : prise reconnue à ") << inScan.recognised << " %\n"
+                  << "grains en retard en mode Scan : " << processor.getSignalPath().getLateGrainCount() << "\n";
 
         juce::AudioBuffer<float> louder (song);
         louder.applyGain (2.0f);

@@ -82,9 +82,11 @@ jobs:
           build/lavoix_render demo choeur.wav preset=5 --stereo | tee essai-choeur.txt
           grep -q "grains en retard : 0" essai-choeur.txt
           # The Scan mode: the phrase is scanned by a host that says where it
-          # plays, then played again - all of it must be recognised.
+          # plays, then rendered from the scan - all of it must be recognised,
+          # with no grain laid down late there either.
           build/lavoix_render demo scan.wav --scan | tee essai-scan.txt
-          grep -q "relecture : prise reconnue .* 100 %" essai-scan.txt
+          grep -q "rendu en mode Scan : prise reconnue .* 100 %" essai-scan.txt
+          grep -q "grains en retard en mode Scan : 0" essai-scan.txt
 
       # The picture is published; the build code it reports must be this commit's.
       - name: Aperçu de l'interface et code de fabrication
@@ -244,7 +246,7 @@ jobs:
         run: |
           ls -l paquets
           {
-            echo "Fabrication automatique de LaVoix — étape 5 sur 7, première partie : le bouton Live | Scan arrive. En mode Scan, le plugin écoute la prise, montre dans une bande « LA PRISE » les respirations, bruits de bouche et pops qu'il y trouve, et dit s'il la reconnaît à la relecture ; **il ne change pas encore le son**. Le reste est comme à l'étape 4 : le nettoyage, l'autotune et trois effets créatifs (Harmonies, Doubleur, Formant) fonctionnent, avec un premier menu de presets ; les sept autres effets sont dans la fenêtre, marqués « bientôt », et n'agissent pas encore."
+            echo "Fabrication automatique de LaVoix — étape 5 sur 7, deuxième partie : le mode Scan nettoie. Le bouton Live | Scan choisit la façon de travailler ; en mode Scan, le plugin écoute la prise une fois, montre dans une bande « LA PRISE » les respirations, bruits de bouche et pops qu'il y a trouvés, puis **nettoie d'après ce scan** chaque fois qu'il reconnaît la prise : le même résultat en lecture, en boucle et à l'export. Un clic sur une marque garde un bruit ou le fait retirer. Le reste est comme à l'étape 4 : le nettoyage, l'autotune et trois effets créatifs (Harmonies, Doubleur, Formant) fonctionnent, avec un premier menu de presets ; les sept autres effets sont dans la fenêtre, marqués « bientôt », et n'agissent pas encore."
             echo
             echo "- Code de fabrication : **${GITHUB_SHA::7}** (le même s'affiche en haut de la fenêtre du plugin)"
             echo "- Branche : $BRANCHE"
