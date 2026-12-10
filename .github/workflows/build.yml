@@ -28,7 +28,7 @@ jobs:
       group: fabrication-linux-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    # The debug run of the whole suite is the long part: about 40 minutes in all.
+    # The debug run of the whole suite is the long part, even in three parts side by side.
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
@@ -58,14 +58,16 @@ jobs:
           xvfb-run -a pluginval/pluginval $PLUGINVAL_OPTIONS --validate "$VST3"
 
       # A debug build reports misuse of the framework and memory leaks that
-      # the optimised build keeps silent about.
+      # the optimised build keeps silent about. The suite is slow there: it
+      # is run in three parts, side by side.
       - name: Tests en mode débogage (assertions et fuites mémoire)
         run: |
           cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DFETCHCONTENT_SOURCE_DIR_JUCE="$PWD/build/_deps/juce-src" \
             -DFETCHCONTENT_SOURCE_DIR_CATCH2="$PWD/build/_deps/catch2-src"
           cmake --build build-debug --target lavoix_tests
-          xvfb-run -a build-debug/tests/lavoix_tests 2>&1 | tee debug.log
+          set -o pipefail
+          xvfb-run -a bash tests/run_in_parts.sh build-debug/tests/lavoix_tests 3 2>&1 | tee debug.log
           if grep -q -E "JUCE Assertion|Leaked objects" debug.log; then
             echo "::error::Assertion JUCE ou fuite mémoire détectée en mode débogage"
             exit 1
