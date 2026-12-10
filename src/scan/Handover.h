@@ -63,6 +63,65 @@ public:
         current = std::move (next);
     }
 
+    /** For a next one that takes a while to make. `makeNext (const Object&
+        latest)` returns it, or null to change nothing; `wanted()` says, with
+        every other change shut out, whether it is still to be published.
+
+        The next one is first made away from the lock, and published if
+        nobody changed anything meanwhile; if somebody did, it is made again
+        from what they left. After `patience` tries overtaken that way it is
+        made with every other change shut out: whoever changes the object
+        without rest cannot keep it waiting for ever.
+
+        Returns whether something was published. Not for the audio thread. */
+    template <typename Make, typename Wanted>
+    bool changeAtLength (Make&& makeNext, Wanted&& wanted, int patience = 3)
+    {
+        for (int tries = 0; tries < patience; ++tries)
+        {
+            const auto base = latest();
+            std::shared_ptr<const Object> next = makeNext (*base);
+
+            if (next == nullptr)
+                return false;
+
+            bool published = false, overtaken = false;
+
+            change ([&] (const Object& latestOne) -> std::shared_ptr<const Object>
+            {
+                if (! wanted())
+                    return nullptr;
+
+                // `base` is still held, so nothing else can have its address.
+                if (&latestOne != base.get())
+                {
+                    overtaken = true;
+                    return nullptr;
+                }
+
+                published = true;
+                return next;
+            });
+
+            if (! overtaken)
+                return published;
+        }
+
+        bool published = false;
+
+        change ([&] (const Object& latestOne) -> std::shared_ptr<const Object>
+        {
+            if (! wanted())
+                return nullptr;
+
+            std::shared_ptr<const Object> next = makeNext (latestOne);
+            published = next != nullptr;
+            return next;
+        });
+
+        return published;
+    }
+
     /** The audio thread's: the last one published, as far as it knows. */
     const Object& read() noexcept
     {

@@ -227,41 +227,24 @@ void Engine::publish (const Finished& finished)
         return ((generation.load() ^ finished.generation) & 0xffff) != 0;
     };
 
-    for (;;)
-    {
-        if (outdated())
-            return;
-
-        // Made away from everybody else: a long scan takes a while to write
-        // down. If the scan changed meanwhile, it is made again.
-        const auto base = handover.latest();
-        const double rate = sampleRate.load();
-        const auto next = std::make_shared<const Scan> (base->with (rate, finished.passage));
-        bool done = false, again = false;
-
-        handover.change ([&] (const Scan& latestOne) -> std::shared_ptr<const Scan>
+    // A long scan takes a while to write down: it is made away from
+    // everybody else, and made again if the scan changed meanwhile - a
+    // choice made by hand, say. Choices that rain without rest are shut out
+    // for the time of one writing rather than left to hold the passage back.
+    const bool published = handover.changeAtLength (
+        [&] (const Scan& latestOne) -> std::shared_ptr<const Scan>
         {
             if (outdated())
                 return nullptr;
 
-            if (&latestOne != base.get())
-            {
-                again = true;
-                return nullptr;
-            }
+            return std::make_shared<const Scan> (latestOne.with (sampleRate.load(), finished.passage));
+        },
+        [&] { return ! outdated(); });
 
-            done = true;
-            return next;
-        });
-
-        if (done)
-        {
-            edits.fetch_add (1, std::memory_order_relaxed);
-            scanHasChanged();
-        }
-
-        if (! again)
-            return;
+    if (published)
+    {
+        edits.fetch_add (1, std::memory_order_relaxed);
+        scanHasChanged();
     }
 }
 

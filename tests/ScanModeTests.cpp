@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -151,6 +152,42 @@ std::shared_ptr<const Counted> counted (int value)
 {
     return std::make_shared<const Counted> (value);
 }
+
+/** Somebody else, who adds a thousand to the object from a thread of their
+    own each time they are asked to. */
+struct Meddler
+{
+    explicit Meddler (scan::Handover<Counted>& toChange) : handover (toChange) {}
+    ~Meddler() { finish(); }
+
+    /** Asks for a change and waits a while for it: false if it is still
+        waiting to get in. */
+    bool meddle()
+    {
+        auto done = std::make_shared<std::promise<void>>();
+        auto landed = done->get_future();
+
+        threads.emplace_back ([this, done]
+        {
+            handover.change ([] (const Counted& latestOne) { return counted (latestOne.value + 1000); });
+            done->set_value();
+        });
+
+        return landed.wait_for (std::chrono::seconds (1)) == std::future_status::ready;
+    }
+
+    /** Every change asked for has got in. */
+    void finish()
+    {
+        for (auto& thread : threads)
+            thread.join();
+
+        threads.clear();
+    }
+
+    scan::Handover<Counted>& handover;
+    std::vector<std::thread> threads;
+};
 } // namespace
 
 //==============================================================================
@@ -277,6 +314,119 @@ TEST_CASE ("mille publications pendant qu'un fil lit sans arrêt", "[handover]")
     }
 
     CHECK (Counted::alive.load() == 0);
+}
+
+TEST_CASE ("ce qui est long à faire se fait à l'écart, et se publie si personne n'est passé", "[handover]")
+{
+    scan::Handover<Counted> handover;
+    handover.change ([] (const Counted&) { return counted (5); });
+    Meddler meddler (handover);
+    int made = 0, asked = 0;
+
+    const bool published = handover.changeAtLength (
+        [&] (const Counted& latestOne)
+        {
+            ++made;
+            return counted (latestOne.value + 1);
+        },
+        [&]
+        {
+            ++asked;
+            return true;
+        });
+
+    CHECK (published);
+    CHECK (made == 1);
+    CHECK (asked == 1);
+    CHECK (handover.latest()->value == 6);
+    CHECK (handover.read().value == 6);
+
+    // Nothing to make: nothing changes, and nothing more is asked.
+    CHECK_FALSE (handover.changeAtLength ([&] (const Counted&) { ++made; return std::shared_ptr<const Counted>(); },
+                                          [&] { ++asked; return true; }));
+    CHECK (made == 2);
+    CHECK (asked == 1);
+    CHECK (handover.latest()->value == 6);
+
+    // Not wanted any more once made: it is dropped, and not made again.
+    CHECK_FALSE (handover.changeAtLength ([&] (const Counted& latestOne) { ++made; return counted (latestOne.value + 1); },
+                                          [&] { ++asked; return false; }));
+    CHECK (made == 3);
+    CHECK (asked == 2);
+    CHECK (handover.latest()->value == 6);
+
+    // While it is being made, anybody else can still get in.
+    bool othersGotIn = false;
+
+    CHECK (handover.changeAtLength (
+        [&] (const Counted& latestOne)
+        {
+            othersGotIn = othersGotIn || (made == 3 && meddler.meddle());
+            ++made;
+            return counted (latestOne.value + 1);
+        },
+        [] { return true; }));
+
+    CHECK (othersGotIn);
+    CHECK (made == 5);                          // overtaken once, made again from what the other left
+    CHECK (handover.latest()->value == 1007);
+}
+
+TEST_CASE ("ce qui est long à faire finit par passer, même doublé sans arrêt", "[handover]")
+{
+    scan::Handover<Counted> handover;
+    Meddler meddler (handover);
+    int made = 0, overtaken = 0, shutOut = 0;
+
+    // Somebody changes the object every time a next one is being made. (Ten
+    // times at most, so that a handover that never shuts them out comes to
+    // an end too.)
+    const bool published = handover.changeAtLength (
+        [&] (const Counted& latestOne)
+        {
+            if (++made <= 10)
+                ++(meddler.meddle() ? overtaken : shutOut);
+
+            return counted (latestOne.value + 1);
+        },
+        [] { return true; });
+
+    // Three tries were overtaken; the fourth was made with the others shut out.
+    CHECK (published);
+    CHECK (made == 4);
+    CHECK (overtaken == 3);
+    CHECK (shutOut == 1);
+    CHECK (handover.latest()->value % 1000 == 1);
+
+    // And nobody's change was lost: the one that was kept waiting got in after.
+    meddler.finish();
+    CHECK (handover.latest()->value == 4001);
+    CHECK (handover.read().value == 4001);
+}
+
+TEST_CASE ("ce qui n'est plus voulu ne se fait pas, même les autres tenus à l'écart", "[handover]")
+{
+    scan::Handover<Counted> handover;
+    Meddler meddler (handover);
+    int made = 0, asked = 0;
+
+    // Overtaken three times, then no longer wanted.
+    const bool published = handover.changeAtLength (
+        [&] (const Counted& latestOne)
+        {
+            if (++made <= 3)
+                meddler.meddle();
+
+            return counted (latestOne.value + 1);
+        },
+        [&] { return ++asked <= 3; });
+
+    CHECK_FALSE (published);
+    CHECK (made == 3);
+    CHECK (asked == 4);
+
+    meddler.finish();
+    CHECK (handover.latest()->value == 3000);
 }
 
 //==============================================================================
