@@ -1658,3 +1658,352 @@ TEST_CASE ("scanner et comparer ne coûtent pas plus que le Live", "[scanmode]")
     CHECK (recognising < 1.15 * live);
 }
 #endif
+
+//==============================================================================
+// The choices made by hand: kept through a new scan, saved with the project.
+
+namespace
+{
+using scan::Choice;
+using scan::Kind;
+
+/** The mark the scan has for the noise of this kind that starts around `seconds`. */
+scan::Mark markOf (scan::Engine& engine, Kind kind, double seconds)
+{
+    const auto scanned = engine.getScan();
+    const auto* mark = markNear (*scanned, kind, seconds, 0.05);
+    REQUIRE (mark != nullptr);
+    return *mark;
+}
+
+Choice choiceOf (Plugin& plugin, Kind kind, double seconds)
+{
+    return markOf (plugin.engine(), kind, seconds).choice;
+}
+
+void choose (Plugin& plugin, Kind kind, double seconds, Choice choice)
+{
+    plugin.processor.setMarkChoice (kind, markOf (plugin.engine(), kind, seconds).start, choice);
+}
+
+/** Three choices, one of each kind. */
+void chooseThree (Plugin& plugin)
+{
+    choose (plugin, Kind::breath, Take::breathAt, Choice::kept);
+    choose (plugin, Kind::click, Take::clickAloneAt, Choice::removed);
+    choose (plugin, Kind::pop, Take::popAt, Choice::kept);
+}
+
+int numChoices (const scan::Scan& scanned)
+{
+    int count = 0;
+
+    for (const auto& mark : scanned.getMarks())
+        count += mark.choice != Choice::automatic ? 1 : 0;
+
+    return count;
+}
+
+/** The same noises at the same places, with the same choices. */
+bool sameMarks (const scan::Scan& a, const scan::Scan& b)
+{
+    const auto& ours = a.getMarks();
+    const auto& theirs = b.getMarks();
+
+    if (ours.size() != theirs.size())
+        return false;
+
+    for (size_t i = 0; i < ours.size(); ++i)
+        if (ours[i].kind != theirs[i].kind || ours[i].start != theirs[i].start || ours[i].length != theirs[i].length
+            || ours[i].choice != theirs[i].choice)
+            return false;
+
+    return true;
+}
+
+bool hasProperty (const juce::MemoryBlock& project, const char* name)
+{
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (project.getData(), (int) project.getSize());
+    REQUIRE (xml != nullptr);
+    return xml->hasAttribute (name);
+}
+} // namespace
+
+TEST_CASE ("re-scanner une prise inchangée garde les choix", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    chooseThree (plugin);
+    const auto before = plugin.engine().getScan();
+    REQUIRE (numChoices (*before) == 3);
+
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    const auto after = plugin.engine().getScan();
+    REQUIRE (after->getTakeSerial() != before->getTakeSerial()); // it was scanned again
+    CHECK (after->hasChoices());
+    CHECK (numChoices (*after) == 3);
+    CHECK (choiceOf (plugin, Kind::breath, Take::breathAt) == Choice::kept);
+    CHECK (choiceOf (plugin, Kind::click, Take::clickAloneAt) == Choice::removed);
+    CHECK (choiceOf (plugin, Kind::pop, Take::popAt) == Choice::kept);
+}
+
+TEST_CASE ("re-scanner un passage ne touche pas aux choix des autres", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    chooseThree (plugin);
+    const auto before = plugin.engine().getScan();
+
+    // The middle of the take, where the breath is: the pop lies before it, the click alone after.
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, { at (6.0), at (8.3) }));
+    const auto after = plugin.engine().getScan();
+    REQUIRE (after->getTakeSerial() != before->getTakeSerial());
+    REQUIRE (after->getPassages().size() == 3);
+    CHECK (choiceOf (plugin, Kind::pop, Take::popAt) == Choice::kept);
+    CHECK (choiceOf (plugin, Kind::click, Take::clickAloneAt) == Choice::removed);
+
+    // The breath was heard again where it was: its choice is its own still.
+    CHECK (choiceOf (plugin, Kind::breath, Take::breathAt) == Choice::kept);
+    CHECK (numChoices (*after) == 3);
+}
+
+TEST_CASE ("Effacer oublie les choix", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    auto& engine = plugin.engine();
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    chooseThree (plugin);
+    REQUIRE (engine.getScan()->hasChoices());
+    REQUIRE (hasProperty (saved (plugin.processor), "scanChoices"));
+
+    engine.erase();
+    CHECK_FALSE (engine.getScan()->hasChoices());
+    CHECK_FALSE (hasProperty (saved (plugin.processor), "scanChoices"));
+
+    // The take scanned anew: nothing was decided for it.
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    CHECK_FALSE (engine.getScan()->hasChoices());
+    CHECK (numChoices (*engine.getScan()) == 0);
+    CHECK_FALSE (hasProperty (saved (plugin.processor), "scanChoices"));
+}
+
+TEST_CASE ("le projet rechargé donne le même son et les mêmes choix", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    const auto bare = saved (plugin.processor); // the scan, and not a choice
+    chooseThree (plugin);
+    const auto project = saved (plugin.processor);
+    REQUIRE (hasProperty (project, "scanChoices"));
+
+    // A plugin just opened on the project: the same marks, the same choices...
+    Plugin reopened;
+    load (reopened.processor, project);
+    REQUIRE (reopened.processor.getMode() == Mode::scan);
+    CHECK (reopened.engine().getScan()->getPassages() == plugin.engine().getScan()->getPassages());
+    CHECK (numChoices (*reopened.engine().getScan()) == 3);
+    CHECK (sameMarks (*reopened.engine().getScan(), *plugin.engine().getScan()));
+
+    // ...and the sound of a plugin just opened on the scan, where the same
+    // choices are made by hand.
+    Plugin byHand;
+    load (byHand.processor, bare);
+    chooseThree (byHand);
+
+    const auto fromProject = play (reopened.processor, reopened.host, take.sound, whole (take.sound));
+    const auto madeByHand = play (byHand.processor, byHand.host, take.sound, whole (take.sound));
+    CHECK (reopened.engine().getStatus() == Status::recognised);
+    CHECK (sameSound (fromProject, madeByHand));
+
+    // Which is not the sound of the scan left to itself.
+    Plugin untouched;
+    load (untouched.processor, bare);
+    CHECK_FALSE (sameSound (fromProject, play (untouched.processor, untouched.host, take.sound, whole (take.sound))));
+
+    // Saved again, the project says the same.
+    CHECK (propertyOf (saved (reopened.processor), "scanChoices") == propertyOf (project, "scanChoices"));
+}
+
+TEST_CASE ("un projet de la version 0.5.0 s'ouvre avec son scan", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    plugin.processor.setBreathSensitivity (73.0f);
+    const auto scanned = plugin.engine().getScan();
+
+    // What 0.5.0 wrote: the scan, and nothing about choices.
+    const auto old = saved (plugin.processor);
+    REQUIRE_FALSE (hasProperty (old, "scanChoices"));
+
+    // It opens in a plugin where choices had been made: none of them stays.
+    Plugin other;
+    REQUIRE (scanWithPlugin (other.processor, other.host, take.sound, whole (take.sound)));
+    chooseThree (other);
+    other.processor.setMode (Mode::live);
+    load (other.processor, old);
+
+    CHECK (other.processor.getMode() == Mode::scan);
+    CHECK (juce::exactlyEqual (other.processor.getBreathSensitivity(), 73.0f));
+    CHECK (other.engine().getScan()->getPassages() == scanned->getPassages());
+    CHECK_FALSE (other.engine().getScan()->hasChoices());
+    CHECK_FALSE (hasProperty (saved (other.processor), "scanChoices"));
+
+    play (other.processor, other.host, take.sound, whole (take.sound));
+    CHECK (other.engine().getStatus() == Status::recognised);
+}
+
+TEST_CASE ("des choix illisibles ou orphelins sont ignorés", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    plugin.processor.setBreathSensitivity (73.0f);
+    choose (plugin, Kind::breath, Take::breathAt, Choice::kept);
+    const auto project = saved (plugin.processor);
+    const auto text = propertyOf (project, "scanChoices");
+    REQUIRE (text.isNotEmpty());
+    const auto scanned = plugin.engine().getScan();
+
+    // The rest of the project opens as if nothing was wrong.
+    const auto opensWith = [&] (Plugin& other, const juce::String& choices)
+    {
+        other.processor.setMode (Mode::live);
+        load (other.processor, withProperty (project, "scanChoices", choices.toRawUTF8()));
+        CHECK (other.processor.getMode() == Mode::scan);
+        CHECK (juce::exactlyEqual (other.processor.getBreathSensitivity(), 73.0f));
+        CHECK (other.engine().getScan()->getPassages() == scanned->getPassages());
+    };
+
+    SECTION ("un texte abîmé")
+    {
+        // Cut short, something else altogether, a format of later days,
+        // a place before the song, a kind nobody knows.
+        const juce::String damaged[] = { text.dropLastCharacters (2), "n'importe quoi", "9" + text.substring (1),
+                                         "1;b:-5:k", "1;x:12:k", text + ";;", ";" };
+
+        for (const auto& unreadable : damaged)
+        {
+            INFO ("« " << unreadable << " »");
+            Plugin other;
+            opensWith (other, unreadable);
+            CHECK_FALSE (other.engine().getScan()->hasChoices());
+
+            play (other.processor, other.host, take.sound, whole (take.sound));
+            CHECK (other.engine().getStatus() == Status::recognised);
+            CHECK_FALSE (hasProperty (saved (other.processor), "scanChoices"));
+        }
+    }
+
+    SECTION ("le choix d'une marque qui n'est pas là")
+    {
+        Plugin other;
+        opensWith (other, "1;b:999999999:r;c:7:k");
+        CHECK_FALSE (other.engine().getScan()->hasChoices());
+
+        // Beside one that is: that one is taken.
+        Plugin mixed;
+        opensWith (mixed, text + ";p:999999999:r");
+        CHECK (numChoices (*mixed.engine().getScan()) == 1);
+        CHECK (choiceOf (mixed, Kind::breath, Take::breathAt) == Choice::kept);
+        CHECK (propertyOf (saved (mixed.processor), "scanChoices") == text);
+    }
+
+    SECTION ("des choix sans scan")
+    {
+        for (const char* noScan : { (const char*) nullptr, "", "n'importe quoi" })
+        {
+            Plugin other;
+            other.processor.setMode (Mode::live);
+            load (other.processor, withProperty (project, "scan", noScan));
+            CHECK (other.processor.getMode() == Mode::scan);
+            CHECK (juce::exactlyEqual (other.processor.getBreathSensitivity(), 73.0f));
+            CHECK (other.engine().getScan()->isEmpty());
+            CHECK_FALSE (other.engine().getScan()->hasChoices());
+            CHECK_FALSE (hasProperty (saved (other.processor), "scanChoices"));
+
+            play (other.processor, other.host, take.sound, { 0, at (1.0) });
+            CHECK (other.engine().getStatus() == Status::noScan);
+        }
+    }
+}
+
+TEST_CASE ("sans choix, rien de plus n'est écrit dans l'état", "[scanmode]")
+{
+    const auto take = makeTake();
+    Plugin plugin;
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    const auto bare = saved (plugin.processor);
+    CHECK_FALSE (hasProperty (bare, "scanChoices"));
+
+    // A choice: a few bytes more.
+    choose (plugin, Kind::breath, Take::breathAt, Choice::kept);
+    const auto chosen = saved (plugin.processor);
+    CHECK (hasProperty (chosen, "scanChoices"));
+    CHECK (chosen.getSize() > bare.getSize());
+    CHECK (chosen.getSize() < bare.getSize() + 64);
+
+    // Handed back to the settings: the project is what it was.
+    choose (plugin, Kind::breath, Take::breathAt, Choice::automatic);
+    CHECK (saved (plugin.processor) == bare);
+
+    // Nor does a project opened with its choices leave any behind once they are given up.
+    load (plugin.processor, chosen);
+    REQUIRE (plugin.engine().getScan()->hasChoices());
+    plugin.processor.clearMarkChoices();
+    CHECK_FALSE (plugin.engine().getScan()->hasChoices());
+    CHECK (saved (plugin.processor) == bare);
+}
+
+TEST_CASE ("l'hôte est prévenu quand un choix change, et seulement alors", "[scanmode]")
+{
+    struct Ears final : juce::AudioProcessorListener
+    {
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
+        {
+            if (details.nonParameterStateChanged)
+                ++stateChanges;
+        }
+
+        int stateChanges = 0;
+    };
+
+    const auto take = makeTake();
+    Plugin plugin;
+    Ears ears;
+    plugin.processor.addListener (&ears);
+    REQUIRE (scanWithPlugin (plugin.processor, plugin.host, take.sound, whole (take.sound)));
+    pump (300);
+    const int scanned = ears.stateChanges;
+
+    // A choice: the project has something else to save.
+    choose (plugin, Kind::breath, Take::breathAt, Choice::kept);
+    CHECK (pumpUntil ([&] { return ears.stateChanges == scanned + 1; }));
+
+    // The same choice again, one for a noise that is not there, one that
+    // hands back a noise nobody had decided anything for: nothing to save.
+    choose (plugin, Kind::breath, Take::breathAt, Choice::kept);
+    plugin.processor.setMarkChoice (Kind::click, 123, Choice::removed);
+    choose (plugin, Kind::pop, Take::popAt, Choice::automatic);
+    pump (200);
+    CHECK (ears.stateChanges == scanned + 1);
+
+    // Another choice for the same noise.
+    choose (plugin, Kind::breath, Take::breathAt, Choice::removed);
+    CHECK (pumpUntil ([&] { return ears.stateChanges == scanned + 2; }));
+
+    // Everything back to automatic: told once; with no choice left, not again.
+    plugin.processor.clearMarkChoices();
+    CHECK (pumpUntil ([&] { return ears.stateChanges == scanned + 3; }));
+    plugin.processor.clearMarkChoices();
+    pump (200);
+    CHECK (ears.stateChanges == scanned + 3);
+
+    plugin.processor.removeListener (&ears);
+}

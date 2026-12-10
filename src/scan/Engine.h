@@ -75,6 +75,17 @@ public:
 
     std::shared_ptr<const Scan> getScan() const { return handover.latest(); }
 
+    /** A noise of the take is kept or removed by hand, or handed back to
+        the settings: the mark of this kind that starts at this sample of
+        the song. Nothing happens when there is no such mark, or when that
+        was its choice already. The take is the same one: what is being
+        played stays recognised, and the new choice is heard a tenth of a
+        second later. */
+    void setChoice (Kind kind, std::int64_t start, Choice choice);
+
+    /** Every noise back to what the settings make of it. */
+    void clearChoices();
+
     /** The sample rate the plugin runs at. */
     double getSampleRate() const noexcept { return sampleRate.load (std::memory_order_relaxed); }
 
@@ -87,8 +98,9 @@ public:
     bool hasDroppedPassage() const noexcept { return dropped.load (std::memory_order_relaxed); }
 
     /** Moves each time the scan is changed from within - a passage scanned,
-        Effacer - and not when a project brings its own: what the host must
-        hear about, since the project now has something else to save. */
+        Effacer, a choice made by hand - and not when a project brings its
+        own: what the host must hear about, since the project now has
+        something else to save. */
     std::uint32_t getScanEdits() const noexcept { return edits.load (std::memory_order_relaxed); }
 
     /** The scan of a project being opened. Scanner is released. */

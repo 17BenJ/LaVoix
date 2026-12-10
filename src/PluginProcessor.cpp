@@ -21,6 +21,7 @@ const juce::Identifier selectedCleanerProperty { "selectedCleaner" };
 const juce::Identifier presetProperty { "preset" };
 const juce::Identifier modeProperty { "mode" };
 const juce::Identifier scanProperty { "scan" };
+const juce::Identifier scanChoicesProperty { "scanChoices" };
 const juce::Identifier stripSecondsProperty { "stripSeconds" };
 const char* const liveModeName = "live";
 const char* const scanModeName = "scan";
@@ -559,6 +560,16 @@ void LaVoixProcessor::setSelectedCleaner (int index) noexcept
     selectedCleaner.store (juce::jlimit (0, numCleaners - 1, index));
 }
 
+void LaVoixProcessor::setMarkChoice (scan::Kind kind, std::int64_t start, scan::Choice choice)
+{
+    scanEngine.setChoice (kind, start, choice);
+}
+
+void LaVoixProcessor::clearMarkChoices()
+{
+    scanEngine.clearChoices();
+}
+
 void LaVoixProcessor::setSelectedEffect (int index) noexcept
 {
     selectedEffect.store (juce::jlimit (0, lastEffectIndex, index));
@@ -592,7 +603,16 @@ void LaVoixProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     // The scan goes with the project: no sound, what was found in it.
     // Whether Scanner is pressed, and what the last render was made of, do not.
-    tree.setProperty (scanProperty, scanEngine.getScan()->toText(), nullptr);
+    const auto scanned = scanEngine.getScan();
+    tree.setProperty (scanProperty, scanned->toText(), nullptr);
+
+    // What was decided by hand for its noises, beside it - written only
+    // when something was: a version that knows nothing of choices reads
+    // the scan all the same.
+    if (const auto choices = scanned->choicesToText(); choices.isNotEmpty())
+        tree.setProperty (scanChoicesProperty, choices, nullptr);
+    else
+        tree.removeProperty (scanChoicesProperty, nullptr);
 
     if (const auto xml = tree.createXml())
         copyXmlToBinary (*xml, destData);
@@ -662,10 +682,18 @@ void LaVoixProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (savedScanText.isNotEmpty() && ! scan::Scan::fromText (savedScanText, savedScan))
         savedScan = {};
 
+    // The choices made by hand come after the scan they belong to. One
+    // that cannot be read, or whose noise is not in the scan, is no choice.
+    const auto savedChoices = tree.getProperty (scanChoicesProperty).toString();
+
+    if (savedChoices.isNotEmpty())
+        savedScan = savedScan.withChoicesFromText (savedChoices);
+
     scanEngine.setScan (std::move (savedScan));
 
     // The engine keeps the scan from here on: the settings need no copy of it.
     tree.removeProperty (scanProperty, nullptr);
+    tree.removeProperty (scanChoicesProperty, nullptr);
 
     // A setting that cannot be read (a project edited by hand, a damaged
     // file) goes back to its default instead of to zero.

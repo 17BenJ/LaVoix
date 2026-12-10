@@ -14,10 +14,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <thread>
 #include <vector>
 
 using Catch::Approx;
@@ -1140,3 +1142,418 @@ TEST_CASE ("rejouer ne coûte pas plus de 15 % de plus que le Live", "[replay]")
     CHECK (replay < 1.15 * live);
 }
 #endif
+
+//==============================================================================
+// The choices made by hand: a noise kept, a noise removed, whatever the
+// settings say of it.
+
+namespace
+{
+using scan::Choice;
+using scan::Kind;
+
+/** A noise of the take: where it lies in the song, in seconds. */
+struct Noise
+{
+    Kind kind;
+    double from, to;
+};
+
+constexpr Noise thePop { Kind::pop, Take::popAt, Take::popAt + Take::popLength };
+constexpr Noise theBreath { Kind::breath, Take::breathAt, Take::breathAt + Take::breathLength };
+constexpr Noise theClickOnTheNote { Kind::click, Take::clickOnNoteAt, Take::clickOnNoteAt + Take::clickLength };
+constexpr Noise theClickAlone { Kind::click, Take::clickAloneAt, Take::clickAloneAt + Take::clickLength };
+constexpr Noise theNoises[] = { thePop, theBreath, theClickOnTheNote, theClickAlone };
+
+/** The mark the scan has for a noise. */
+scan::Mark markOf (Plugin& plugin, const Noise& noise)
+{
+    const auto scanned = plugin.engine().getScan();
+    const auto* mark = markNear (*scanned, noise.kind, noise.from, 0.05);
+    REQUIRE (mark != nullptr);
+    return *mark;
+}
+
+void choose (Plugin& plugin, const Noise& noise, Choice choice)
+{
+    plugin.processor.setMarkChoice (noise.kind, markOf (plugin, noise).start, choice);
+}
+
+/** The stretch of the song a noise and its mark lie in, with 5 ms either side: in seconds. */
+struct Stretch
+{
+    double from, to;
+};
+
+Stretch stretchOf (Plugin& plugin, const Noise& noise)
+{
+    const auto mark = markOf (plugin, noise);
+    return { std::min (noise.from, (double) mark.start / sampleRate) - 0.005,
+             std::max (noise.to, (double) (mark.start + mark.length) / sampleRate) + 0.005 };
+}
+
+const char* nameOf (Kind kind)
+{
+    return kind == Kind::pop ? "pop" : kind == Kind::breath ? "respiration" : "clic";
+}
+} // namespace
+
+TEST_CASE ("un bruit gardé à la main ressort identique à l'entrée", "[replay]")
+{
+    const auto& take = theTake();
+    const auto& known = learnt();
+
+    // Left to the settings, all four go.
+    Plugin automatic;
+    automatic.open (known.project);
+    const auto cleaned = play (automatic.processor, automatic.host, take.sound, whole (take.sound));
+
+    Plugin fresh;
+    fresh.open (known.project);
+
+    for (const auto& noise : theNoises)
+        choose (fresh, noise, Choice::kept);
+
+    REQUIRE (fresh.engine().getScan()->hasChoices());
+    const auto out = play (fresh.processor, fresh.host, take.sound, whole (take.sound));
+    CHECK (fresh.engine().getStatus() == Status::recognised);
+
+    for (const auto& noise : theNoises)
+    {
+        const auto stretch = stretchOf (fresh, noise);
+        INFO (nameOf (noise.kind) << " à " << noise.from << " s, de " << stretch.from << " à " << stretch.to << " s");
+        CHECK (markOf (fresh, noise).choice == Choice::kept);
+        CHECK_FALSE (sameAsItWentIn (cleaned, take.sound, stretch.from, stretch.to));
+        CHECK (sameAsItWentIn (out, take.sound, stretch.from, stretch.to));
+    }
+
+    // Handed back to the settings, they go again.
+    for (const auto& noise : theNoises)
+        choose (fresh, noise, Choice::automatic);
+
+    CHECK_FALSE (fresh.engine().getScan()->hasChoices());
+    idle (fresh.processor, fresh.host, 0.3);
+    const auto again = play (fresh.processor, fresh.host, take.sound, whole (take.sound));
+    CHECK (levelOf (again, breathFrom, breathTo) == Approx (levelOf (cleaned, breathFrom, breathTo)).margin (0.1));
+}
+
+TEST_CASE ("une respiration faible retirée à la main descend au bruit de fond", "[replay]")
+{
+    // A breath 35 dB under the singing: with Quantité at 40 %, it is under
+    // the ceiling already, and stays where it is.
+    auto song = quiet (Take::length + 0.3);
+    mixIn (song, demoPhrase(), Take::phraseAt, sampleRate);
+    addRoom (song, -80.0f);
+    mixIn (song, breathUnderTheVoice (Take::breathLength, 35.0), Take::breathAt, sampleRate);
+
+    const Knobs knobs { 100.0f, 40.0f, 50.0f, 50.0f };
+    const auto project = scannedProject (song, knobs);
+    const double in = levelIn (song, breathFrom, breathTo);
+    const double room = levelIn (song, 7.60, 8.60);
+    REQUIRE (in > room + 15.0);
+
+    Plugin left (knobs);
+    left.open (project, knobs);
+    const auto leftOut = play (left.processor, left.host, song, whole (song));
+    REQUIRE (left.told.breaths > 5000);
+    CHECK (levelOf (leftOut, breathFrom, breathTo) == Approx (in).margin (0.5));
+
+    Plugin removed (knobs);
+    removed.open (project, knobs);
+    choose (removed, theBreath, Choice::removed);
+    const auto removedOut = play (removed.processor, removed.host, song, whole (song));
+    const double after = levelOf (removedOut, breathFrom, breathTo);
+    INFO ("la respiration : " << in << " dB à l'entrée, " << after << " dB retirée à la main ; la pièce : " << room << " dB");
+    CHECK (after == Approx (room).margin (3.0));
+
+    // The words are none of its business.
+    for (double from = 0.50; from + 0.1 <= 6.20 + 1.0e-9; from += 0.1)
+        CHECK (levelOf (removedOut, from, from + 0.1) == Approx (levelIn (song, from, from + 0.1)).margin (0.1));
+}
+
+TEST_CASE ("module éteint ou réglage à 0 : rien n'est retiré, choix compris", "[replay]")
+{
+    const auto& take = theTake();
+    const auto& known = learnt();
+
+    // Every noise removed by hand; then its module put out of play.
+    const auto readWith = [&] (const std::function<void (Plugin&)>& outOfPlay)
+    {
+        Plugin fresh;
+        fresh.open (known.project);
+
+        for (const auto& noise : theNoises)
+            choose (fresh, noise, Choice::removed);
+
+        outOfPlay (fresh);
+        auto out = play (fresh.processor, fresh.host, take.sound, whole (take.sound));
+        CHECK (fresh.engine().getStatus() == Status::recognised);
+        return out;
+    };
+
+    SECTION ("en jeu, ils partent")
+    {
+        const auto out = readWith ([] (Plugin&) {});
+        Plugin fresh;
+        fresh.open (known.project);
+
+        for (const auto& noise : theNoises)
+        {
+            const auto stretch = stretchOf (fresh, noise);
+            INFO (nameOf (noise.kind) << " à " << noise.from << " s");
+            CHECK_FALSE (sameAsItWentIn (out, take.sound, stretch.from, stretch.to));
+        }
+    }
+
+    SECTION ("les trois modules éteints")
+    {
+        const auto out = readWith ([] (Plugin& plugin)
+        {
+            for (const auto cleaner : { Cleaner::antiPop, Cleaner::breaths, Cleaner::mouth })
+                plugin.processor.setCleanerOn (cleaner, false);
+        });
+
+        CHECK (sameAsItWentIn (out, take.sound, 0.0, Take::length));
+    }
+
+    SECTION ("les deux Quantités et la Sensibilité de la bouche à 0")
+    {
+        const auto out = readWith ([] (Plugin& plugin) { plugin.set ({ 0.0f, 0.0f, 50.0f, 0.0f }); });
+        CHECK (sameAsItWentIn (out, take.sound, 0.0, Take::length));
+    }
+}
+
+TEST_CASE ("un choix posé pendant la lecture n'interrompt pas la reconnaissance", "[replay]")
+{
+    const auto& take = theTake();
+    const auto& known = learnt();
+
+    // A reading nobody touches, to compare with.
+    Plugin calm;
+    calm.open (known.project);
+    const auto calmOut = play (calm.processor, calm.host, take.sound, whole (take.sound));
+    REQUIRE (calm.told.claimed == calm.told.lastClaimed - calm.told.firstClaimed + 1); // not a hole in what the scan had its say on
+
+    // The gesture is made at the first block that begins `secondsIntoBreath`
+    // after the breath does, as the host counts.
+    const auto readWithGestureAt = [&] (Plugin& plugin, double secondsIntoBreath, double& madeAt)
+    {
+        const double due = (double) markOf (plugin, theBreath).start / sampleRate + secondsIntoBreath;
+        madeAt = -1.0;
+
+        return playWith (plugin, take.sound, whole (take.sound), [&] (Plugin& p, double seconds)
+        {
+            if (madeAt < 0.0 && seconds >= due)
+            {
+                choose (p, theBreath, Choice::kept);
+                madeAt = seconds;
+            }
+        });
+    };
+
+    const auto notInterrupted = [&] (Plugin& plugin)
+    {
+        // Not a cell held against the take, and the scan had its say on every sample, as in the calm reading.
+        plugin.engine().tick();
+        CHECK (plugin.engine().getChangedSpans().empty());
+        CHECK (plugin.engine().getStatus() == Status::recognised);
+        CHECK (plugin.told.claims == calm.told.claims);
+        CHECK (plugin.told.claimed == calm.told.claimed);
+        CHECK (plugin.told.firstClaimed == calm.told.firstClaimed);
+        CHECK (plugin.told.lastClaimed == calm.told.lastClaimed);
+        CHECK (plugin.told.hisses == 1);
+    };
+
+    // Whether two readings gave the same samples for this stretch of the song.
+    const auto sameOut = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, double from, double to)
+    {
+        for (auto i = at (from) + latencyAt(); i < at (to) + latencyAt(); ++i)
+            if (! juce::exactlyEqual (a.getSample (0, (int) i), b.getSample (0, (int) i)))
+                return false;
+
+        return true;
+    };
+
+    SECTION ("0,3 s avant qu'on l'entende : la respiration reste entière")
+    {
+        // What is heard 0.3 s after the gesture went in 0.1 s after it.
+        Plugin fresh;
+        fresh.open (known.project);
+        double madeAt = 0.0;
+        const auto out = readWithGestureAt (fresh, -0.1 - 512.0 / sampleRate, madeAt);
+        const auto stretch = stretchOf (fresh, theBreath);
+        const double start = (double) markOf (fresh, theBreath).start / sampleRate;
+        REQUIRE (madeAt > 0.0);
+        REQUIRE (madeAt + 0.1 <= start);
+
+        notInterrupted (fresh);
+        CHECK_FALSE (sameAsItWentIn (calmOut, take.sound, stretch.from, stretch.to));
+        CHECK (sameAsItWentIn (out, take.sound, stretch.from, stretch.to));
+
+        // Before the breath, the two readings are one.
+        CHECK (sameOut (out, calmOut, 0.0, stretch.from));
+    }
+
+    SECTION ("le premier choix après que l'hôte a préparé le plugin de nouveau")
+    {
+        // A host prepares a plugin again whenever it pleases - its blocks
+        // change size, a render begins or ends - long after the project
+        // was opened and its scan taken in hand.
+        Plugin fresh;
+        fresh.open (known.project);
+        idle (fresh.processor, fresh.host, 0.1);
+        fresh.processor.prepareToPlay (sampleRate, 512);
+        double madeAt = 0.0;
+        const auto out = readWithGestureAt (fresh, -0.1 - 512.0 / sampleRate, madeAt);
+        const auto stretch = stretchOf (fresh, theBreath);
+        REQUIRE (madeAt > 0.0);
+
+        notInterrupted (fresh);
+        CHECK (sameAsItWentIn (out, take.sound, stretch.from, stretch.to));
+        CHECK (sameOut (out, calmOut, 0.0, stretch.from));
+    }
+
+    SECTION ("au milieu de la respiration : entière 0,3 s plus tard, et jamais plus forte qu'à l'entrée")
+    {
+        Plugin fresh;
+        fresh.open (known.project);
+        double madeAt = 0.0;
+        const auto out = readWithGestureAt (fresh, 0.25, madeAt);
+        const auto stretch = stretchOf (fresh, theBreath);
+        const double start = (double) markOf (fresh, theBreath).start / sampleRate;
+        REQUIRE (madeAt >= start + 0.25);
+        REQUIRE (madeAt < start + 0.27);
+
+        notInterrupted (fresh);
+
+        // What the scan had told of already - what came in up to a tenth
+        // of a second before the gesture - went as in the calm reading...
+        CHECK (sameOut (out, calmOut, 0.0, madeAt - 0.11));
+        CHECK (levelIn (take.sound, start + 0.03, madeAt - 0.11) - levelOf (out, start + 0.03, madeAt - 0.11) > 20.0);
+
+        // ...and what came in later is left as it was sung: heard a tenth
+        // of a second after the gesture.
+        CHECK (sameAsItWentIn (out, take.sound, madeAt - 0.09, stretch.to));
+
+        bool neverLouder = true;
+
+        for (auto i = at (stretch.from); i < at (stretch.to); ++i)
+            neverLouder = neverLouder
+                       && std::abs (out.getSample (0, (int) i + latencyAt())) <= std::abs (take.sound.getSample (0, (int) i));
+
+        CHECK (neverLouder);
+        CHECK (allFinite (out));
+    }
+}
+
+TEST_CASE ("des choix en rafale pendant la lecture et la digestion", "[replay]")
+{
+    const auto& take = theTake();
+    Plugin fresh;
+    fresh.open (learnt().project);
+    auto& engine = fresh.engine();
+
+    juce::AudioBuffer<float> block (1, 512);
+    juce::MidiBuffer midi;
+    long allocations = 0;
+
+    const auto run = [&] (bool hostPlays, int numBlocks)
+    {
+        fresh.host.playing = hostPlays;
+
+        for (int i = 0; i < numBlocks; ++i)
+        {
+            block.clear();
+
+            if (hostPlays)
+                block.copyFrom (0, 0, take.sound, 0, 512 * i, 512);
+
+            fresh.host.position = hostPlays ? 512 * i : fresh.host.position;
+
+            const AllocationGuard guard;
+            fresh.processor.processBlock (block, midi);
+            allocations += guard.getCount();
+        }
+    };
+
+    const int blocksInTake = take.sound.getNumSamples() / 512;
+
+    // A first pass so that everything that settles has settled.
+    run (true, 20);
+    run (false, 40);
+    allocations = 0;
+
+    // The window, as fast as it can: the breath kept, removed, kept... and
+    // a click now and then. It looks the mark up each time, as a window
+    // does: a take scanned again may have it a moment earlier or later.
+    std::atomic<bool> stop { false };
+    std::atomic<int> gestures { 0 }, lastSeen { (int) Choice::automatic };
+
+    std::thread window ([&]
+    {
+        for (int i = 0; ! stop.load(); ++i)
+        {
+            const auto choice = i % 2 == 0 ? Choice::kept : Choice::removed;
+
+            {
+                const auto scanned = engine.getScan();
+
+                if (const auto* mark = markNear (*scanned, Kind::breath, Take::breathAt, 0.05))
+                    fresh.processor.setMarkChoice (Kind::breath, mark->start, choice);
+
+                if (i % 7 == 0)
+                    if (const auto* click = markNear (*scanned, Kind::click, Take::clickAloneAt, 0.05))
+                        fresh.processor.setMarkChoice (Kind::click, click->start, i % 14 == 0 ? Choice::removed : Choice::automatic);
+            }
+
+            // What the scan says of the breath once the gesture is made.
+            const auto scanned = engine.getScan();
+
+            if (const auto* mark = markNear (*scanned, Kind::breath, Take::breathAt, 0.05))
+                lastSeen.store ((int) mark->choice);
+
+            gestures.fetch_add (1);
+            std::this_thread::yield();
+        }
+    });
+
+    // Scanner: the take is scanned again, and digested, under the rain.
+    const auto serialBefore = engine.getScan()->getTakeSerial();
+    engine.setArmed (true);
+    run (true, blocksInTake);
+    CHECK (engine.getStatus() == Status::scanning);
+    run (false, 40);
+    const bool digested = engine.waitForDigestion (20000);
+
+    // Then it is replayed, still under the rain.
+    fresh.told.forget();
+    run (true, blocksInTake);
+    const auto statusWhilePlaying = engine.getStatus();
+    run (false, 40);
+
+    while (gestures.load() < 200)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+
+    stop.store (true);
+    window.join();
+
+    // The new scan got in, and no gesture was lost on the way: the last
+    // one made is the scan's.
+    REQUIRE (digested);
+    CHECK (engine.getScan()->getTakeSerial() != serialBefore);
+    CHECK (engine.getScan()->getPassages().size() == 1);
+    const auto breath = markOf (fresh, theBreath);
+    CHECK (breath.choice != Choice::automatic);
+    CHECK ((int) breath.choice == lastSeen.load());
+
+    // The take stayed recognised all along the replay.
+    CHECK (statusWhilePlaying == Status::recognised);
+    engine.tick();
+    CHECK (engine.getChangedSpans().empty());
+    CHECK (fresh.told.claimed > at (Take::length - 0.5));
+    CHECK (fresh.told.claimed == fresh.told.lastClaimed - fresh.told.firstClaimed + 1);
+
+    CHECK (allocations == 0);
+    INFO (gestures.load() << " gestes");
+    CHECK (gestures.load() >= 200);
+}

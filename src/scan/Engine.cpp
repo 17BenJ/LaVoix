@@ -75,7 +75,6 @@ void Engine::prepare (double newSampleRate, const CaptureFormat& format)
     hostWasPlaying = stuck = pathRestarted = false;
     capturedUpTo = notCaptured;
     hissTold = false;
-    serialSeen = noTake; // whatever was said of the take so far was said in the old format
 
     playing.store (false);
     unlocated.store (false);
@@ -173,6 +172,51 @@ void Engine::setScan (Scan loaded)
     });
 
     scanHasChanged();
+}
+
+/** A choice made by hand: the same take, told otherwise. Nothing that was
+    held against the take, and nothing the last render said, is forgotten. */
+void Engine::setChoice (Kind kind, std::int64_t start, Choice choice)
+{
+    bool changed = false;
+
+    handover.change ([&] (const Scan& latestOne) -> std::shared_ptr<const Scan>
+    {
+        for (const auto& mark : latestOne.getMarks())
+        {
+            if (mark.kind != kind || mark.start != start)
+                continue;
+
+            // What it was already: nothing the project would save.
+            if (mark.choice == choice)
+                return nullptr;
+
+            changed = true;
+            return std::make_shared<const Scan> (latestOne.withChoice (kind, start, choice));
+        }
+
+        return nullptr;
+    });
+
+    if (changed)
+        edits.fetch_add (1, std::memory_order_relaxed);
+}
+
+void Engine::clearChoices()
+{
+    bool changed = false;
+
+    handover.change ([&changed] (const Scan& latestOne) -> std::shared_ptr<const Scan>
+    {
+        if (! latestOne.hasChoices())
+            return nullptr;
+
+        changed = true;
+        return std::make_shared<const Scan> (latestOne.withoutChoices());
+    });
+
+    if (changed)
+        edits.fetch_add (1, std::memory_order_relaxed);
 }
 
 /** The digester's thread: one more passage for the scan. */
@@ -362,12 +406,12 @@ void Engine::process (const float* const* channels, int numChannels, int numSamp
             Event marker {};
             marker.type = Event::Type::reset;
             verdicts.push (marker);
-        }
 
-        // What it may still take; of what was kept, only what is being
-        // kept right now can be missing from it.
-        room = roomFor (scan);
-        unpublished = running;
+            // What it may still take; of what was kept, only what is being
+            // kept right now can be missing from it.
+            room = roomFor (scan);
+            unpublished = running;
+        }
     }
 
     // Where the piece lies in the song.

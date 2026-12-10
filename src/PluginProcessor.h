@@ -130,6 +130,14 @@ public:
         what it makes of what the host plays. */
     scan::Engine& getScanEngine() noexcept { return scanEngine; }
 
+    /** What is decided by hand for a noise of the take - the mark of this
+        kind that starts at this sample of the song: it stays, it goes, or
+        the settings decide again. Saved with the project. */
+    void setMarkChoice (scan::Kind kind, std::int64_t start, scan::Choice choice);
+
+    /** Every noise of the take back to what the settings make of it. */
+    void clearMarkChoices();
+
     /** How many seconds of the song the strip of the take shows across the
         window (2.5 to 2560). Saved with the project, not automatable. */
     static constexpr double defaultStripSeconds = 10.0;
